@@ -33,7 +33,18 @@ LIMIT 1
 FOR UPDATE OF j SKIP LOCKED;
 
 -- name: SetAccountMoveRequest :exec
-UPDATE account_move_jobs SET requested_follow_id = $3
+WITH request AS (
+    UPDATE follow_requests SET uri = @request_uri WHERE id = @request_id
+    RETURNING id
+)
+UPDATE account_move_jobs SET requested_follow_id = request.id
+FROM request
+WHERE migration_id = @migration_id AND source_follow_id = @source_follow_id;
+
+-- name: PrepareAccountMoveFollowDelivery :exec
+-- Persist the destination before sending so a cancellation can undo a
+-- Follow even if the worker dies or times out during delivery.
+UPDATE account_move_jobs SET refollow_target_uri = $3, refollow_inbox = $4
 WHERE migration_id = $1 AND source_follow_id = $2;
 
 -- name: MarkAccountMoveFollowDelivered :exec
@@ -44,6 +55,10 @@ WHERE migration_id = $1 AND source_follow_id = $2;
 UPDATE account_move_jobs SET attempts = attempts + 1, run_at = @retry_at
 WHERE migration_id = $1 AND source_follow_id = $2;
 
+-- name: CancelAccountMoveJobForUndo :exec
+UPDATE account_move_jobs SET cancelled = true, attempts = 0, run_at = now()
+WHERE migration_id = $1 AND source_follow_id = $2;
+
 -- name: DeferAccountMoveForRequest :execrows
 -- Another migration made this request. Keep the old follow until that
 -- job sends it, or until it gives up and removes the unsent request.
@@ -51,7 +66,7 @@ UPDATE account_move_jobs AS waiting
 SET run_at = GREATEST(now(), sending.run_at) + interval '1 second'
 FROM account_move_jobs AS sending
 WHERE waiting.migration_id = @migration_id AND waiting.source_follow_id = @source_follow_id
-  AND sending.requested_follow_id = @request_id AND NOT sending.follow_delivered;
+  AND sending.requested_follow_id = @request_id AND NOT sending.follow_delivered AND NOT sending.cancelled;
 
 -- name: FinishAccountMoveJob :exec
 DELETE FROM account_move_jobs WHERE migration_id = $1 AND source_follow_id = $2;
@@ -88,6 +103,9 @@ SELECT * FROM follow_requests WHERE account_id = $1 AND target_account_id = $2 F
 
 -- name: DeleteAccountMoveFollowRequest :exec
 DELETE FROM follow_requests WHERE id = $1;
+
+-- name: DeleteAcceptedAccountMoveFollow :exec
+DELETE FROM follows WHERE account_id = $1 AND target_account_id = $2 AND uri = $3;
 
 -- name: CopyAccountMoveListMemberships :exec
 INSERT INTO list_accounts (list_id, account_id, follow_id, follow_request_id)

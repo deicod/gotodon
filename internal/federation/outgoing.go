@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -913,7 +914,11 @@ func followActivityID(localDomain string, followID int64) string {
 	if localDomain == "" || followID == 0 {
 		return ""
 	}
-	return fmt.Sprintf("https://%s/follows/%d", localDomain, followID)
+	return followActivityPrefix(localDomain) + strconv.FormatInt(followID, 10)
+}
+
+func followActivityPrefix(localDomain string) string {
+	return "https://" + localDomain + "/follows/"
 }
 
 func likeActivityID(localDomain string, favouriteID int64) string {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	apihandler "github.com/deicod/gotodon/internal/api/activitypub"
 	"github.com/deicod/gotodon/internal/db"
@@ -44,6 +45,7 @@ func (s *FollowResponseService) HandleReject(ctx context.Context, activity *acti
 }
 
 type followReference struct {
+	id        string
 	actorURI  string
 	objectURI string
 }
@@ -103,6 +105,8 @@ func (s *FollowResponseService) handleResponse(ctx context.Context, activity *ac
 		return s.store.AcceptRemoteFollowRequest(ctx, db.AcceptRemoteFollowRequestParams{
 			AccountID:       followerAccount.ID,
 			TargetAccountID: targetAccount.ID,
+			FollowUri:       pgtype.Text{String: followRef.id, Valid: followRef.id != ""},
+			FollowPrefix:    followActivityPrefix(s.localDomain),
 		})
 	}
 	return s.store.DeleteFollowRequest(ctx, db.DeleteFollowRequestParams{
@@ -119,6 +123,7 @@ func parseFollowReference(value any) (followReference, error) {
 	switch follow := value.(type) {
 	case activitypub.Activity:
 		return followReference{
+			id:        follow.ID,
 			actorURI:  extractActorURI(follow.Actor),
 			objectURI: extractObjectURI(follow.ActivityObject),
 		}, nil
@@ -127,6 +132,7 @@ func parseFollowReference(value any) (followReference, error) {
 			return followReference{}, errors.New("invalid follow object")
 		}
 		return followReference{
+			id:        follow.ID,
 			actorURI:  extractActorURI(follow.Actor),
 			objectURI: extractObjectURI(follow.ActivityObject),
 		}, nil
@@ -135,6 +141,7 @@ func parseFollowReference(value any) (followReference, error) {
 			return followReference{}, errors.New("invalid follow object")
 		}
 		return followReference{
+			id:        stringValue(follow["id"]),
 			actorURI:  extractActorURI(follow["actor"]),
 			objectURI: extractObjectURI(follow["object"]),
 		}, nil

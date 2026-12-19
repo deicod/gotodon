@@ -41,8 +41,23 @@ func (q *Queries) AccountMoveFollowBlocked(ctx context.Context, arg AccountMoveF
 	return blocked, err
 }
 
+const cancelAccountMoveJobForUndo = `-- name: CancelAccountMoveJobForUndo :exec
+UPDATE account_move_jobs SET cancelled = true, attempts = 0, run_at = now()
+WHERE migration_id = $1 AND source_follow_id = $2
+`
+
+type CancelAccountMoveJobForUndoParams struct {
+	MigrationID    int64 `db:"migration_id" json:"migration_id"`
+	SourceFollowID int64 `db:"source_follow_id" json:"source_follow_id"`
+}
+
+func (q *Queries) CancelAccountMoveJobForUndo(ctx context.Context, arg CancelAccountMoveJobForUndoParams) error {
+	_, err := q.db.Exec(ctx, cancelAccountMoveJobForUndo, arg.MigrationID, arg.SourceFollowID)
+	return err
+}
+
 const claimAccountMoveJob = `-- name: ClaimAccountMoveJob :one
-SELECT j.migration_id, j.source_follow_id, j.follower_id, j.requested_follow_id, j.follow_delivered, j.attempts, j.run_at, m.account_id AS source_id, m.target_account_id AS target_id
+SELECT j.migration_id, j.source_follow_id, j.follower_id, j.requested_follow_id, j.refollow_target_uri, j.refollow_inbox, j.follow_delivered, j.cancelled, j.attempts, j.run_at, m.account_id AS source_id, m.target_account_id AS target_id
 FROM account_move_jobs j
 JOIN account_migrations m ON m.id = j.migration_id
 WHERE j.run_at <= now()
@@ -56,7 +71,10 @@ type ClaimAccountMoveJobRow struct {
 	SourceFollowID    int64              `db:"source_follow_id" json:"source_follow_id"`
 	FollowerID        int64              `db:"follower_id" json:"follower_id"`
 	RequestedFollowID pgtype.Int8        `db:"requested_follow_id" json:"requested_follow_id"`
+	RefollowTargetUri string             `db:"refollow_target_uri" json:"refollow_target_uri"`
+	RefollowInbox     string             `db:"refollow_inbox" json:"refollow_inbox"`
 	FollowDelivered   bool               `db:"follow_delivered" json:"follow_delivered"`
+	Cancelled         bool               `db:"cancelled" json:"cancelled"`
 	Attempts          int32              `db:"attempts" json:"attempts"`
 	RunAt             pgtype.Timestamptz `db:"run_at" json:"run_at"`
 	SourceID          int64              `db:"source_id" json:"source_id"`
@@ -71,7 +89,10 @@ func (q *Queries) ClaimAccountMoveJob(ctx context.Context) (ClaimAccountMoveJobR
 		&i.SourceFollowID,
 		&i.FollowerID,
 		&i.RequestedFollowID,
+		&i.RefollowTargetUri,
+		&i.RefollowInbox,
 		&i.FollowDelivered,
+		&i.Cancelled,
 		&i.Attempts,
 		&i.RunAt,
 		&i.SourceID,
@@ -185,7 +206,7 @@ UPDATE account_move_jobs AS waiting
 SET run_at = GREATEST(now(), sending.run_at) + interval '1 second'
 FROM account_move_jobs AS sending
 WHERE waiting.migration_id = $1 AND waiting.source_follow_id = $2
-  AND sending.requested_follow_id = $3 AND NOT sending.follow_delivered
+  AND sending.requested_follow_id = $3 AND NOT sending.follow_delivered AND NOT sending.cancelled
 `
 
 type DeferAccountMoveForRequestParams struct {
@@ -202,6 +223,21 @@ func (q *Queries) DeferAccountMoveForRequest(ctx context.Context, arg DeferAccou
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteAcceptedAccountMoveFollow = `-- name: DeleteAcceptedAccountMoveFollow :exec
+DELETE FROM follows WHERE account_id = $1 AND target_account_id = $2 AND uri = $3
+`
+
+type DeleteAcceptedAccountMoveFollowParams struct {
+	AccountID       int64       `db:"account_id" json:"account_id"`
+	TargetAccountID int64       `db:"target_account_id" json:"target_account_id"`
+	Uri             pgtype.Text `db:"uri" json:"uri"`
+}
+
+func (q *Queries) DeleteAcceptedAccountMoveFollow(ctx context.Context, arg DeleteAcceptedAccountMoveFollowParams) error {
+	_, err := q.db.Exec(ctx, deleteAcceptedAccountMoveFollow, arg.AccountID, arg.TargetAccountID, arg.Uri)
+	return err
 }
 
 const deleteAccountMoveFollowRequest = `-- name: DeleteAccountMoveFollowRequest :exec
@@ -409,6 +445,30 @@ func (q *Queries) MarkAccountMoveFollowDelivered(ctx context.Context, arg MarkAc
 	return err
 }
 
+const prepareAccountMoveFollowDelivery = `-- name: PrepareAccountMoveFollowDelivery :exec
+UPDATE account_move_jobs SET refollow_target_uri = $3, refollow_inbox = $4
+WHERE migration_id = $1 AND source_follow_id = $2
+`
+
+type PrepareAccountMoveFollowDeliveryParams struct {
+	MigrationID       int64  `db:"migration_id" json:"migration_id"`
+	SourceFollowID    int64  `db:"source_follow_id" json:"source_follow_id"`
+	RefollowTargetUri string `db:"refollow_target_uri" json:"refollow_target_uri"`
+	RefollowInbox     string `db:"refollow_inbox" json:"refollow_inbox"`
+}
+
+// Persist the destination before sending so a cancellation can undo a
+// Follow even if the worker dies or times out during delivery.
+func (q *Queries) PrepareAccountMoveFollowDelivery(ctx context.Context, arg PrepareAccountMoveFollowDeliveryParams) error {
+	_, err := q.db.Exec(ctx, prepareAccountMoveFollowDelivery,
+		arg.MigrationID,
+		arg.SourceFollowID,
+		arg.RefollowTargetUri,
+		arg.RefollowInbox,
+	)
+	return err
+}
+
 const retryAccountMoveJob = `-- name: RetryAccountMoveJob :exec
 UPDATE account_move_jobs SET attempts = attempts + 1, run_at = $3
 WHERE migration_id = $1 AND source_follow_id = $2
@@ -426,18 +486,29 @@ func (q *Queries) RetryAccountMoveJob(ctx context.Context, arg RetryAccountMoveJ
 }
 
 const setAccountMoveRequest = `-- name: SetAccountMoveRequest :exec
-UPDATE account_move_jobs SET requested_follow_id = $3
+WITH request AS (
+    UPDATE follow_requests SET uri = $3 WHERE id = $4
+    RETURNING id
+)
+UPDATE account_move_jobs SET requested_follow_id = request.id
+FROM request
 WHERE migration_id = $1 AND source_follow_id = $2
 `
 
 type SetAccountMoveRequestParams struct {
-	MigrationID       int64       `db:"migration_id" json:"migration_id"`
-	SourceFollowID    int64       `db:"source_follow_id" json:"source_follow_id"`
-	RequestedFollowID pgtype.Int8 `db:"requested_follow_id" json:"requested_follow_id"`
+	MigrationID    int64       `db:"migration_id" json:"migration_id"`
+	SourceFollowID int64       `db:"source_follow_id" json:"source_follow_id"`
+	RequestUri     pgtype.Text `db:"request_uri" json:"request_uri"`
+	RequestID      int64       `db:"request_id" json:"request_id"`
 }
 
 func (q *Queries) SetAccountMoveRequest(ctx context.Context, arg SetAccountMoveRequestParams) error {
-	_, err := q.db.Exec(ctx, setAccountMoveRequest, arg.MigrationID, arg.SourceFollowID, arg.RequestedFollowID)
+	_, err := q.db.Exec(ctx, setAccountMoveRequest,
+		arg.MigrationID,
+		arg.SourceFollowID,
+		arg.RequestUri,
+		arg.RequestID,
+	)
 	return err
 }
 

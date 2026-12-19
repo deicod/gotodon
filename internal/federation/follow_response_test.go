@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgtype"
@@ -18,10 +19,17 @@ func (s *fakeStore) AcceptRemoteFollowRequest(_ context.Context, arg db.AcceptRe
 	if !exists {
 		return nil
 	}
+	uri := request.Uri.String
+	if uri == "" {
+		uri = arg.FollowPrefix + strconv.FormatInt(request.ID, 10)
+	}
+	if arg.FollowUri.Valid && arg.FollowUri.String != uri {
+		return nil
+	}
 	if _, exists := s.follows[key]; !exists {
 		s.follows[key] = db.Follow{
 			AccountID: arg.AccountID, TargetAccountID: arg.TargetAccountID,
-			ShowReblogs: request.ShowReblogs, Notify: request.Notify, Languages: request.Languages,
+			ShowReblogs: request.ShowReblogs, Notify: request.Notify, Languages: request.Languages, Uri: request.Uri,
 		}
 	}
 	delete(s.followRequests, key)

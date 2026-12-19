@@ -63,9 +63,15 @@ func TestAccountMoveQueue(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	requestID := pgtype.Int8{Int64: 10, Valid: true}
+	request, err := q.CreateAccountMoveFollowRequest(ctx, CreateAccountMoveFollowRequestParams{
+		AccountID: follower, TargetAccountID: target,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := q.SetAccountMoveRequest(ctx, SetAccountMoveRequestParams{
-		MigrationID: migration.ID, SourceFollowID: first.SourceFollowID, RequestedFollowID: requestID,
+		MigrationID: migration.ID, SourceFollowID: first.SourceFollowID, RequestID: request.ID,
+		RequestUri: pgtype.Text{String: "https://local.example/follows/request", Valid: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +82,8 @@ func TestAccountMoveQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	deferred, err := q.DeferAccountMoveForRequest(ctx, DeferAccountMoveForRequestParams{
-		MigrationID: migration.ID, SourceFollowID: otherJob.SourceFollowID, RequestID: requestID,
+		MigrationID: migration.ID, SourceFollowID: otherJob.SourceFollowID,
+		RequestID: pgtype.Int8{Int64: request.ID, Valid: true},
 	})
 	if err != nil || deferred != 1 {
 		t.Fatalf("dependent request deferred %d jobs: %v", deferred, err)

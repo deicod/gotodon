@@ -180,6 +180,7 @@ type Querier interface {
 	AttachPreviewCardToStatus(ctx context.Context, arg AttachPreviewCardToStatusParams) error
 	BulkAcceptNotificationRequests(ctx context.Context, arg BulkAcceptNotificationRequestsParams) error
 	BulkDismissNotificationRequests(ctx context.Context, arg BulkDismissNotificationRequestsParams) error
+	CancelAccountMoveJobForUndo(ctx context.Context, arg CancelAccountMoveJobForUndoParams) error
 	// Queries of the account deletion service (Mastodon's DeleteAccountService).
 	// Each delete takes at most sqlc.arg('limit') rows, so a large account is
 	// purged in short statements, and each can be run again: a run that stops
@@ -311,6 +312,7 @@ type Querier interface {
 	// Another migration made this request. Keep the old follow until that
 	// job sends it, or until it gives up and removes the unsent request.
 	DeferAccountMoveForRequest(ctx context.Context, arg DeferAccountMoveForRequestParams) (int64, error)
+	DeleteAcceptedAccountMoveFollow(ctx context.Context, arg DeleteAcceptedAccountMoveFollowParams) error
 	// Deletes an account's record and, by foreign key, everything that is left
 	// of it: its user, statuses, reports about it and moderation history.
 	DeleteAccount(ctx context.Context, id int64) error
@@ -736,6 +738,9 @@ type Querier interface {
 	MarkConversationUnread(ctx context.Context, arg MarkConversationUnreadParams) (int64, error)
 	MarkNotificationsRead(ctx context.Context, accountID int64) error
 	PinStatus(ctx context.Context, arg PinStatusParams) (StatusPin, error)
+	// Persist the destination before sending so a cancellation can undo a
+	// Follow even if the worker dies or times out during delivery.
+	PrepareAccountMoveFollowDelivery(ctx context.Context, arg PrepareAccountMoveFollowDeliveryParams) error
 	// Deletes what else the account owns and its own server keeps of it
 	// (DeleteAccountService::ASSOCIATIONS_ON_SUSPEND): its notes about other
 	// accounts, endorsements, aliases, conversation mutes, filters, domain

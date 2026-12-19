@@ -121,7 +121,10 @@ type AccountMoveJob struct {
 	SourceFollowID    int64              `db:"source_follow_id" json:"source_follow_id"`
 	FollowerID        int64              `db:"follower_id" json:"follower_id"`
 	RequestedFollowID pgtype.Int8        `db:"requested_follow_id" json:"requested_follow_id"`
+	RefollowTargetUri string             `db:"refollow_target_uri" json:"refollow_target_uri"`
+	RefollowInbox     string             `db:"refollow_inbox" json:"refollow_inbox"`
 	FollowDelivered   bool               `db:"follow_delivered" json:"follow_delivered"`
+	Cancelled         bool               `db:"cancelled" json:"cancelled"`
 	Attempts          int32              `db:"attempts" json:"attempts"`
 	RunAt             pgtype.Timestamptz `db:"run_at" json:"run_at"`
 }

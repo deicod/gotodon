@@ -256,15 +256,21 @@ func TestMoveFailedOrBlockedRefollowKeepsOldFollows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	failedCalls := 0
-	worker := NewMoveFollowerWorker(f.pool, moveLocalDomain, func(_ context.Context, actor db.Account, _ string, _ *activitypub.Activity) error {
+	failedCalls, cancellations := 0, 0
+	var sentID string
+	worker := NewMoveFollowerWorker(f.pool, moveLocalDomain, func(_ context.Context, actor db.Account, _ string, activity *activitypub.Activity) error {
 		if actor.ID != follower {
 			t.Fatalf("Follow sent for blocked follower %d", actor.ID)
 		}
 		failedCalls++
-		return errors.New("target unreachable")
-	}, moveTestEnqueuer(func(db.Account, string, *activitypub.Activity) error {
-		t.Fatal("sent Undo without successful Follow delivery")
+		sentID = activity.ID
+		return errors.New("connection lost waiting for Follow delivery response")
+	}, moveTestEnqueuer(func(actor db.Account, inbox string, activity *activitypub.Activity) error {
+		if actor.ID != follower || inbox != targetURI+"/inbox" ||
+			activity.Type != activitypub.TypeUndo || activity.ActivityObject != sentID {
+			t.Fatalf("unexpected Undo to %s: %+v", inbox, activity)
+		}
+		cancellations++
 		return nil
 	}))
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -274,12 +280,111 @@ func TestMoveFailedOrBlockedRefollowKeepsOldFollows(t *testing.T) {
 	f.exec("UPDATE account_move_jobs SET attempts = $1 WHERE follower_id = $2", maxMoveDeliveryAttempts-1, follower)
 	f.exec("INSERT INTO blocks (account_id, target_account_id) VALUES ($1, $2)", blocked, target)
 	f.drain(worker)
-	if failedCalls != 1 {
-		t.Fatalf("delivery tried %d times, want one last attempt", failedCalls)
+	if failedCalls != 1 || cancellations != 1 {
+		t.Fatalf("delivery tried %d times and queued %d Undos, want one of each", failedCalls, cancellations)
 	}
 	f.assertCount("SELECT count(*) FROM account_move_jobs", 0)
 	f.assertCount("SELECT count(*) FROM follow_requests", 0)
 	f.assertCount("SELECT count(*) FROM follows WHERE target_account_id = $1", 2, source)
+}
+
+func TestMoveCancellationAfterDelivery(t *testing.T) {
+	tests := []struct {
+		name        string
+		blockTarget bool
+		acceptEarly bool
+	}{
+		{name: "source unfollow before Accept"},
+		{name: "destination block after Accept", blockTarget: true, acceptEarly: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newMoveFixture(t)
+			sourceURI := "https://old.example/users/old"
+			targetURI := "https://new.example/users/new"
+			source := f.account("old", "old.example", "")
+			target := f.account("new", "new.example", "")
+			follower := f.account("follower", "", "")
+			oldFollow := f.follow(follower, source)
+			f.service.fetch = func(_ context.Context, uri string) (map[string]any, error) {
+				return moveActorDocument(uri, "key", sourceURI), nil
+			}
+			if err := f.service.HandleMove(f.ctx, newTestMove(sourceURI, targetURI)); err != nil {
+				t.Fatal(err)
+			}
+
+			var sent *activitypub.Activity
+			var undos []*activitypub.Activity
+			worker := NewMoveFollowerWorker(f.pool, moveLocalDomain, func(_ context.Context, _ db.Account, _ string, activity *activitypub.Activity) error {
+				if sent != nil {
+					t.Fatal("cancelled refollow was sent again")
+				}
+				sent = activity
+				return nil
+			}, moveTestEnqueuer(func(actor db.Account, inbox string, activity *activitypub.Activity) error {
+				if actor.ID != follower || inbox != targetURI+"/inbox" ||
+					activity.Type != activitypub.TypeUndo || activity.ActivityObject != sent.ID {
+					t.Fatalf("unexpected Undo to %s: %+v", inbox, activity)
+				}
+				undos = append(undos, activity)
+				if len(undos) == 1 {
+					return errors.New("Undo queue unavailable")
+				}
+				return nil
+			}))
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			for range 3 {
+				if worked, err := worker.processNext(f.ctx, logger); !worked || err != nil {
+					t.Fatalf("process Follow: worked %v, error %v", worked, err)
+				}
+			}
+			if sent == nil || sent.ID == "" {
+				t.Fatal("Follow was not delivered")
+			}
+			f.assertCount("SELECT count(*) FROM account_move_jobs WHERE follow_delivered", 1)
+
+			accept := &activitypub.Activity{Type: activitypub.TypeAccept, Actor: targetURI, ActivityObject: sent}
+			response := NewFollowResponseService(f.queries, moveLocalDomain)
+			if tt.acceptEarly {
+				if err := response.HandleAccept(f.ctx, accept); err != nil {
+					t.Fatal(err)
+				}
+				f.assertCount("SELECT count(*) FROM follows WHERE target_account_id = $1 AND uri = $2", 1, target, sent.ID)
+			}
+			if tt.blockTarget {
+				f.exec("INSERT INTO blocks (account_id, target_account_id) VALUES ($1, $2)", follower, target)
+			} else {
+				f.exec("DELETE FROM follows WHERE id = $1", oldFollow)
+			}
+
+			f.drain(worker)
+			f.assertCount("SELECT count(*) FROM account_move_jobs WHERE cancelled AND attempts = 1", 1)
+			f.assertCount("SELECT count(*) FROM follow_requests WHERE target_account_id = $1", 0, target)
+			f.assertCount("SELECT count(*) FROM follows WHERE target_account_id = $1", 0, target)
+			if err := response.HandleAccept(f.ctx, accept); err != nil {
+				t.Fatal(err)
+			}
+			f.assertCount("SELECT count(*) FROM follows WHERE target_account_id = $1", 0, target)
+
+			// A late Accept for the cancelled request must also leave any
+			// later independent request intact.
+			if !tt.blockTarget {
+				newRequest := f.insert("INSERT INTO follow_requests (account_id, target_account_id) VALUES ($1, $2) RETURNING id", follower, target)
+				if err := response.HandleAccept(f.ctx, accept); err != nil {
+					t.Fatal(err)
+				}
+				f.assertCount("SELECT count(*) FROM follow_requests WHERE id = $1", 1, newRequest)
+				f.assertCount("SELECT count(*) FROM follows WHERE target_account_id = $1", 0, target)
+			}
+
+			f.exec("UPDATE account_move_jobs SET run_at = now()")
+			f.drain(worker)
+			if len(undos) != 2 || undos[0].ID == "" || undos[0].ID != undos[1].ID {
+				t.Fatalf("cancellation retries = %+v", undos)
+			}
+			f.assertCount("SELECT count(*) FROM account_move_jobs", 0)
+		})
+	}
 }
 
 func TestConcurrentMovesCannotCreateCycle(t *testing.T) {

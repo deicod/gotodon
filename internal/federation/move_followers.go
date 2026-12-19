@@ -68,7 +68,10 @@ func (w *MoveFollowerWorker) processNext(ctx context.Context, logger *slog.Logge
 }
 
 func (w *MoveFollowerWorker) processJob(ctx context.Context, q *db.Queries, logger *slog.Logger, job db.ClaimAccountMoveJobRow) error {
-	cancel := func() error { return cancelMoveFollow(ctx, q, job) }
+	if job.Cancelled {
+		return w.undoCancelledRefollow(ctx, q, logger, job)
+	}
+	cancel := func() error { return w.cancelMoveFollow(ctx, q, job) }
 	if !job.TargetID.Valid {
 		return cancel()
 	}
@@ -140,10 +143,19 @@ func (w *MoveFollowerWorker) deliverRefollow(ctx context.Context, q *db.Queries,
 		return err
 	}
 	if request.ID == job.RequestedFollowID.Int64 {
-		follow := activitypub.CreateFollowActivity(follower.Uri, target.Uri)
-		follow.ID = followActivityID(w.localDomain, request.ID)
-		if err := w.deliver(ctx, follower, target.InboxUrl, follow); err != nil {
-			return retryMoveFollow(ctx, q, logger, job, err)
+		if job.RefollowInbox == "" {
+			return q.PrepareAccountMoveFollowDelivery(ctx, db.PrepareAccountMoveFollowDeliveryParams{
+				MigrationID: job.MigrationID, SourceFollowID: job.SourceFollowID,
+				RefollowTargetUri: target.Uri, RefollowInbox: target.InboxUrl,
+			})
+		}
+		if target.Uri != job.RefollowTargetUri {
+			return w.cancelMoveFollow(ctx, q, job)
+		}
+		follow := activitypub.CreateFollowActivity(follower.Uri, job.RefollowTargetUri)
+		follow.ID = request.Uri.String
+		if err := w.deliver(ctx, follower, job.RefollowInbox, follow); err != nil {
+			return w.retryMoveFollow(ctx, q, logger, job, err)
 		}
 	}
 	// A request already acted on is resolved against the current relationship
@@ -178,7 +190,7 @@ func (w *MoveFollowerWorker) finishRefollow(ctx context.Context, q *db.Queries, 
 		switch {
 		case job.RequestedFollowID.Valid:
 			// A target rejected the request, or the follower withdrew it.
-			return cancelMoveFollow(ctx, q, job)
+			return w.cancelMoveFollow(ctx, q, job)
 		case !target.Domain.Valid:
 			// The local target explicitly authorized this migration.
 			follow, err = q.CreateAccountMoveFollow(ctx, db.CreateAccountMoveFollowParams{
@@ -191,7 +203,8 @@ func (w *MoveFollowerWorker) finishRefollow(ctx context.Context, q *db.Queries, 
 			if err == nil {
 				return q.SetAccountMoveRequest(ctx, db.SetAccountMoveRequestParams{
 					MigrationID: job.MigrationID, SourceFollowID: job.SourceFollowID,
-					RequestedFollowID: pgtype.Int8{Int64: request.ID, Valid: true},
+					RequestID:  request.ID,
+					RequestUri: pgtype.Text{String: followActivityID(w.localDomain, request.ID), Valid: true},
 				})
 			}
 		}
@@ -215,7 +228,7 @@ func (w *MoveFollowerWorker) finishRefollow(ctx context.Context, q *db.Queries, 
 			},
 		}
 		if err := w.enqueue.Enqueue(follower, inbox, undo); err != nil {
-			return retryMoveFollow(ctx, q, logger, job, err)
+			return w.retryMoveFollow(ctx, q, logger, job, err)
 		}
 	}
 
@@ -241,13 +254,16 @@ func actorMoveInbox(account db.Account) string {
 	return ""
 }
 
-func retryMoveFollow(ctx context.Context, q *db.Queries, logger *slog.Logger, job db.ClaimAccountMoveJobRow, err error) error {
+func (w *MoveFollowerWorker) retryMoveFollow(ctx context.Context, q *db.Queries, logger *slog.Logger, job db.ClaimAccountMoveJobRow, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	logger.Warn("Account move delivery failed", "migration_id", job.MigrationID, "follow_id", job.SourceFollowID, "error", err)
 	if safehttp.IsRefused(err) || job.Attempts+1 >= maxMoveDeliveryAttempts {
-		return cancelMoveFollow(ctx, q, job)
+		if job.Cancelled {
+			return finishMoveJob(ctx, q, job)
+		}
+		return w.cancelMoveFollow(ctx, q, job)
 	}
 	delay := min(time.Minute<<job.Attempts, time.Hour)
 	return q.RetryAccountMoveJob(ctx, db.RetryAccountMoveJobParams{
@@ -256,11 +272,51 @@ func retryMoveFollow(ctx context.Context, q *db.Queries, logger *slog.Logger, jo
 	})
 }
 
-func cancelMoveFollow(ctx context.Context, q *db.Queries, job db.ClaimAccountMoveJobRow) error {
-	if job.RequestedFollowID.Valid && !job.FollowDelivered {
-		if err := q.DeleteAccountMoveFollowRequest(ctx, job.RequestedFollowID.Int64); err != nil {
+func (w *MoveFollowerWorker) cancelMoveFollow(ctx context.Context, q *db.Queries, job db.ClaimAccountMoveJobRow) error {
+	if !job.RequestedFollowID.Valid {
+		return finishMoveJob(ctx, q, job)
+	}
+	// Delete the request first. If an Accept has locked it, wait for that
+	// transaction, then remove the follow only if it came from this request.
+	if err := q.DeleteAccountMoveFollowRequest(ctx, job.RequestedFollowID.Int64); err != nil {
+		return err
+	}
+	if job.TargetID.Valid {
+		uri := followActivityID(w.localDomain, job.RequestedFollowID.Int64)
+		if err := q.DeleteAcceptedAccountMoveFollow(ctx, db.DeleteAcceptedAccountMoveFollowParams{
+			AccountID: job.FollowerID, TargetAccountID: job.TargetID.Int64, Uri: pgtype.Text{String: uri, Valid: true},
+		}); err != nil {
 			return err
 		}
+	}
+	if job.RefollowInbox == "" {
+		return finishMoveJob(ctx, q, job)
+	}
+	// Commit the local cancellation before sending the Undo, so a queue
+	// outage cannot keep the request open to an incoming Accept.
+	return q.CancelAccountMoveJobForUndo(ctx, db.CancelAccountMoveJobForUndoParams{
+		MigrationID: job.MigrationID, SourceFollowID: job.SourceFollowID,
+	})
+}
+
+func (w *MoveFollowerWorker) undoCancelledRefollow(ctx context.Context, q *db.Queries, logger *slog.Logger, job db.ClaimAccountMoveJobRow) error {
+	follower, err := q.GetAccountByIDAllowSuspended(ctx, job.FollowerID)
+	if err != nil {
+		return err
+	}
+	localActor, actorURI, err := ensureLocalActor(w.localDomain, follower)
+	if err != nil || follower.Domain.Valid {
+		return finishMoveJob(ctx, q, job)
+	}
+	// Refer to the exact Follow so a subsequent independent follow of
+	// this destination is not affected when the Undo is retried.
+	followURI := followActivityID(w.localDomain, job.RequestedFollowID.Int64)
+	undo := &activitypub.Activity{
+		Context: activitypub.DefaultContext(), Type: activitypub.TypeUndo,
+		ID: followURI + "#move-cancel", Actor: actorURI, ActivityObject: followURI,
+	}
+	if err := w.enqueue.Enqueue(localActor, job.RefollowInbox, undo); err != nil {
+		return w.retryMoveFollow(ctx, q, logger, job, err)
 	}
 	return finishMoveJob(ctx, q, job)
 }

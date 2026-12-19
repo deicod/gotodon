@@ -262,10 +262,12 @@ AND account_id = ANY(@account_ids::bigint[]);
 WITH request AS (
     SELECT * FROM follow_requests
     WHERE follow_requests.account_id = $1 AND follow_requests.target_account_id = $2
+      AND (sqlc.narg('follow_uri')::text IS NULL
+           OR COALESCE(NULLIF(follow_requests.uri, ''), @follow_prefix::text || follow_requests.id::text) = sqlc.narg('follow_uri'))
     FOR UPDATE
 ), accepted AS (
-    INSERT INTO follows (account_id, target_account_id, show_reblogs, notify, languages)
-    SELECT request.account_id, request.target_account_id, request.show_reblogs, request.notify, request.languages FROM request
+    INSERT INTO follows (account_id, target_account_id, show_reblogs, notify, languages, uri)
+    SELECT request.account_id, request.target_account_id, request.show_reblogs, request.notify, request.languages, request.uri FROM request
     ON CONFLICT (account_id, target_account_id) DO UPDATE SET account_id = EXCLUDED.account_id
     RETURNING id
 ), lists AS (
