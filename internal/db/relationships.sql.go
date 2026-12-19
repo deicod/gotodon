@@ -11,6 +11,48 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptRemoteFollowRequest = `-- name: AcceptRemoteFollowRequest :exec
+WITH request AS (
+    SELECT id, created_at, updated_at, account_id, target_account_id, show_reblogs, uri, notify, languages FROM follow_requests
+    WHERE follow_requests.account_id = $1 AND follow_requests.target_account_id = $2
+      AND ($3::text IS NULL
+           OR COALESCE(NULLIF(follow_requests.uri, ''), $4::text || follow_requests.id::text) = $3)
+    FOR UPDATE
+), accepted AS (
+    INSERT INTO follows (account_id, target_account_id, show_reblogs, notify, languages, uri)
+    SELECT request.account_id, request.target_account_id, request.show_reblogs, request.notify, request.languages, request.uri FROM request
+    ON CONFLICT (account_id, target_account_id) DO UPDATE SET account_id = EXCLUDED.account_id
+    RETURNING id
+), lists AS (
+    UPDATE list_accounts SET follow_id = accepted.id, follow_request_id = NULL
+    FROM request, accepted WHERE list_accounts.follow_request_id = request.id
+    RETURNING list_accounts.id
+)
+DELETE FROM follow_requests
+USING request
+WHERE follow_requests.id = request.id AND (SELECT count(*) FROM lists) >= 0
+`
+
+type AcceptRemoteFollowRequestParams struct {
+	AccountID       int64       `db:"account_id" json:"account_id"`
+	TargetAccountID int64       `db:"target_account_id" json:"target_account_id"`
+	FollowUri       pgtype.Text `db:"follow_uri" json:"follow_uri"`
+	FollowPrefix    string      `db:"follow_prefix" json:"follow_prefix"`
+}
+
+// Preserve the request's settings and carry its list memberships over before
+// deleting it. An existing accepted follow keeps its settings.
+// Wait for the list rows to be transferred before the request can cascade.
+func (q *Queries) AcceptRemoteFollowRequest(ctx context.Context, arg AcceptRemoteFollowRequestParams) error {
+	_, err := q.db.Exec(ctx, acceptRemoteFollowRequest,
+		arg.AccountID,
+		arg.TargetAccountID,
+		arg.FollowUri,
+		arg.FollowPrefix,
+	)
+	return err
+}
+
 const countFollowRequestsForAccount = `-- name: CountFollowRequestsForAccount :one
 SELECT COUNT(*) FROM follow_requests WHERE target_account_id = $1
 `

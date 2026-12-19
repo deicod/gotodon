@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	apihandler "github.com/deicod/gotodon/internal/api/activitypub"
 	"github.com/deicod/gotodon/internal/db"
@@ -15,8 +16,7 @@ import (
 // FollowResponseStore describes the persistence needed for follow responses.
 type FollowResponseStore interface {
 	GetAccountByURI(ctx context.Context, uri string) (db.Account, error)
-	GetFollowRequest(ctx context.Context, arg db.GetFollowRequestParams) (db.FollowRequest, error)
-	CreateFollow(ctx context.Context, arg db.CreateFollowParams) (db.Follow, error)
+	AcceptRemoteFollowRequest(ctx context.Context, arg db.AcceptRemoteFollowRequestParams) error
 	DeleteFollowRequest(ctx context.Context, arg db.DeleteFollowRequestParams) error
 }
 
@@ -45,6 +45,7 @@ func (s *FollowResponseService) HandleReject(ctx context.Context, activity *acti
 }
 
 type followReference struct {
+	id        string
 	actorURI  string
 	objectURI string
 }
@@ -100,42 +101,18 @@ func (s *FollowResponseService) handleResponse(ctx context.Context, activity *ac
 		return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Cannot follow self"}
 	}
 
-	_, err = s.store.GetFollowRequest(ctx, db.GetFollowRequestParams{
-		AccountID:       followerAccount.ID,
-		TargetAccountID: targetAccount.ID,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
-
 	if accepted {
-		if err := s.ensureFollow(ctx, followerAccount.ID, targetAccount.ID); err != nil {
-			return err
-		}
+		return s.store.AcceptRemoteFollowRequest(ctx, db.AcceptRemoteFollowRequestParams{
+			AccountID:       followerAccount.ID,
+			TargetAccountID: targetAccount.ID,
+			FollowUri:       pgtype.Text{String: followRef.id, Valid: followRef.id != ""},
+			FollowPrefix:    followActivityPrefix(s.localDomain),
+		})
 	}
-
-	_ = s.store.DeleteFollowRequest(ctx, db.DeleteFollowRequestParams{
+	return s.store.DeleteFollowRequest(ctx, db.DeleteFollowRequestParams{
 		AccountID:       followerAccount.ID,
 		TargetAccountID: targetAccount.ID,
 	})
-
-	return nil
-}
-
-func (s *FollowResponseService) ensureFollow(ctx context.Context, followerID, targetID int64) error {
-	_, err := s.store.CreateFollow(ctx, db.CreateFollowParams{
-		AccountID:       followerID,
-		TargetAccountID: targetID,
-		ShowReblogs:     true,
-		Notify:          false,
-	})
-	if err != nil && !isUniqueViolation(err) {
-		return err
-	}
-	return nil
 }
 
 func parseFollowReference(value any) (followReference, error) {
@@ -146,6 +123,7 @@ func parseFollowReference(value any) (followReference, error) {
 	switch follow := value.(type) {
 	case activitypub.Activity:
 		return followReference{
+			id:        follow.ID,
 			actorURI:  extractActorURI(follow.Actor),
 			objectURI: extractObjectURI(follow.ActivityObject),
 		}, nil
@@ -154,6 +132,7 @@ func parseFollowReference(value any) (followReference, error) {
 			return followReference{}, errors.New("invalid follow object")
 		}
 		return followReference{
+			id:        follow.ID,
 			actorURI:  extractActorURI(follow.Actor),
 			objectURI: extractObjectURI(follow.ActivityObject),
 		}, nil
@@ -162,6 +141,7 @@ func parseFollowReference(value any) (followReference, error) {
 			return followReference{}, errors.New("invalid follow object")
 		}
 		return followReference{
+			id:        stringValue(follow["id"]),
 			actorURI:  extractActorURI(follow["actor"]),
 			objectURI: extractObjectURI(follow["object"]),
 		}, nil

@@ -13,6 +13,11 @@ import (
 type Querier interface {
 	// Converts a notification request to a permission (only if owned by account)
 	AcceptNotificationRequest(ctx context.Context, arg AcceptNotificationRequestParams) error
+	// Preserve the request's settings and carry its list memberships over before
+	// deleting it. An existing accepted follow keeps its settings.
+	// Wait for the list rows to be transferred before the request can cascade.
+	AcceptRemoteFollowRequest(ctx context.Context, arg AcceptRemoteFollowRequestParams) error
+	AccountMoveFollowBlocked(ctx context.Context, arg AccountMoveFollowBlockedParams) (bool, error)
 	AddAccountToList(ctx context.Context, arg AddAccountToListParams) error
 	AddAnnouncementReaction(ctx context.Context, arg AddAnnouncementReactionParams) (AnnouncementReaction, error)
 	AddStatusTags(ctx context.Context, arg AddStatusTagsParams) error
@@ -175,6 +180,7 @@ type Querier interface {
 	AttachPreviewCardToStatus(ctx context.Context, arg AttachPreviewCardToStatusParams) error
 	BulkAcceptNotificationRequests(ctx context.Context, arg BulkAcceptNotificationRequestsParams) error
 	BulkDismissNotificationRequests(ctx context.Context, arg BulkDismissNotificationRequestsParams) error
+	CancelAccountMoveJobForUndo(ctx context.Context, arg CancelAccountMoveJobForUndoParams) error
 	// Queries of the account deletion service (Mastodon's DeleteAccountService).
 	// Each delete takes at most sqlc.arg('limit') rows, so a large account is
 	// purged in short statements, and each can be run again: a run that stops
@@ -185,6 +191,7 @@ type Querier interface {
 	// ends, so an unsuspension, which updates the account and deletes the
 	// request, waits for the step, and the next step finds no row.
 	ClaimAccountDeletion(ctx context.Context, id int64) (int64, error)
+	ClaimAccountMoveJob(ctx context.Context) (ClaimAccountMoveJobRow, error)
 	ClearAccountAvatar(ctx context.Context, id int64) (Account, error)
 	ClearAccountHeader(ctx context.Context, id int64) (Account, error)
 	ClearNotifications(ctx context.Context, accountID int64) error
@@ -192,6 +199,7 @@ type Querier interface {
 	ClearStatusTrends(ctx context.Context) error
 	ClearTagTrends(ctx context.Context) error
 	ConfirmUser(ctx context.Context, id int64) error
+	CopyAccountMoveListMemberships(ctx context.Context, arg CopyAccountMoveListMembershipsParams) error
 	CountAccountOutboxStatuses(ctx context.Context, accountID int64) (int64, error)
 	CountAccountPins(ctx context.Context, accountID int64) (int64, error)
 	CountActiveUsers(ctx context.Context) (int64, error)
@@ -228,6 +236,8 @@ type Querier interface {
 	CreateAccountAlias(ctx context.Context, arg CreateAccountAliasParams) (AccountAlias, error)
 	CreateAccountConversation(ctx context.Context, arg CreateAccountConversationParams) (AccountConversation, error)
 	CreateAccountMigration(ctx context.Context, arg CreateAccountMigrationParams) (AccountMigration, error)
+	CreateAccountMoveFollow(ctx context.Context, arg CreateAccountMoveFollowParams) (Follow, error)
+	CreateAccountMoveFollowRequest(ctx context.Context, arg CreateAccountMoveFollowRequestParams) (FollowRequest, error)
 	CreateAccountNote(ctx context.Context, arg CreateAccountNoteParams) (AccountNote, error)
 	CreateAccountPin(ctx context.Context, arg CreateAccountPinParams) (AccountPin, error)
 	CreateAccountStats(ctx context.Context, accountID int64) (AccountStat, error)
@@ -299,6 +309,10 @@ type Querier interface {
 	DecrementStatusFavourites(ctx context.Context, statusID int64) error
 	DecrementStatusReblogs(ctx context.Context, statusID int64) error
 	DecrementStatusReplies(ctx context.Context, statusID int64) error
+	// Another migration made this request. Keep the old follow until that
+	// job sends it, or until it gives up and removes the unsent request.
+	DeferAccountMoveForRequest(ctx context.Context, arg DeferAccountMoveForRequestParams) (int64, error)
+	DeleteAcceptedAccountMoveFollow(ctx context.Context, arg DeleteAcceptedAccountMoveFollowParams) error
 	// Deletes an account's record and, by foreign key, everything that is left
 	// of it: its user, statuses, reports about it and moderation history.
 	DeleteAccount(ctx context.Context, id int64) error
@@ -321,6 +335,7 @@ type Querier interface {
 	DeleteAccountFollowsBatch(ctx context.Context, arg DeleteAccountFollowsBatchParams) (int64, error)
 	// Mentions of the account in other statuses, but in keep_status_ids.
 	DeleteAccountMentionsBatch(ctx context.Context, arg DeleteAccountMentionsBatchParams) (int64, error)
+	DeleteAccountMoveFollowRequest(ctx context.Context, id int64) error
 	// Mutes by the account and of it.
 	DeleteAccountMutesBatch(ctx context.Context, arg DeleteAccountMutesBatchParams) (int64, error)
 	DeleteAccountNote(ctx context.Context, arg DeleteAccountNoteParams) error
@@ -401,7 +416,10 @@ type Querier interface {
 	// Mastodon's DomainBlock.reject_reports? decides. It is false when no block
 	// covers the domain.
 	DomainRejectsReports(ctx context.Context, domains []string) (bool, error)
+	DomainSuspendsAccountMoves(ctx context.Context, domains []string) (bool, error)
+	EnqueueAccountMoveFollowers(ctx context.Context, arg EnqueueAccountMoveFollowersParams) error
 	ExistsTombstone(ctx context.Context, uri string) (bool, error)
+	FinishAccountMoveJob(ctx context.Context, arg FinishAccountMoveJobParams) error
 	GetAccountAliasByURI(ctx context.Context, arg GetAccountAliasByURIParams) (AccountAlias, error)
 	// Account Aliases queries (for account migration)
 	GetAccountAliases(ctx context.Context, accountID int64) ([]AccountAlias, error)
@@ -466,6 +484,7 @@ type Querier interface {
 	GetFiltersForAccount(ctx context.Context, accountID int64) ([]GetFiltersForAccountRow, error)
 	GetFollow(ctx context.Context, arg GetFollowParams) (Follow, error)
 	GetFollowRequest(ctx context.Context, arg GetFollowRequestParams) (FollowRequest, error)
+	GetFollowRequestForUpdate(ctx context.Context, arg GetFollowRequestForUpdateParams) (FollowRequest, error)
 	GetFollowSuggestions(ctx context.Context, arg GetFollowSuggestionsParams) ([]Account, error)
 	GetFollowers(ctx context.Context, arg GetFollowersParams) ([]Account, error)
 	GetFollowing(ctx context.Context, arg GetFollowingParams) ([]Account, error)
@@ -709,11 +728,19 @@ type Querier interface {
 	ListUsersWithPermission(ctx context.Context, permission int64) ([]User, error)
 	ListWebAuthnCredentialsByUser(ctx context.Context, userID pgtype.Int8) ([]WebauthnCredential, error)
 	LocalCustomEmojiShortcodeTaken(ctx context.Context, shortcode string) (bool, error)
+	LockAccountMoveSourceFollow(ctx context.Context, arg LockAccountMoveSourceFollowParams) (Follow, error)
+	// Lock in account ID order so concurrent moves cannot create an A-to-B-to-A
+	// cycle. NO KEY UPDATE keeps the accounts usable as foreign keys.
+	LockMoveAccounts(ctx context.Context, accountIds []int64) ([]Account, error)
+	MarkAccountMoveFollowDelivered(ctx context.Context, arg MarkAccountMoveFollowDeliveredParams) error
 	MarkAnnualReportViewed(ctx context.Context, id int64) (GeneratedAnnualReport, error)
 	MarkConversationRead(ctx context.Context, arg MarkConversationReadParams) (int64, error)
 	MarkConversationUnread(ctx context.Context, arg MarkConversationUnreadParams) (int64, error)
 	MarkNotificationsRead(ctx context.Context, accountID int64) error
 	PinStatus(ctx context.Context, arg PinStatusParams) (StatusPin, error)
+	// Persist the destination before sending so a cancellation can undo a
+	// Follow even if the worker dies or times out during delivery.
+	PrepareAccountMoveFollowDelivery(ctx context.Context, arg PrepareAccountMoveFollowDeliveryParams) error
 	// Deletes what else the account owns and its own server keeps of it
 	// (DeleteAccountService::ASSOCIATIONS_ON_SUSPEND): its notes about other
 	// accounts, endorsements, aliases, conversation mutes, filters, domain
@@ -738,6 +765,7 @@ type Querier interface {
 	// accounts to the configured federation domain. It changes nothing on an
 	// instance whose domain is example.com, or once the accounts are repaired.
 	RepairRegisteredAccountURIs(ctx context.Context, federationDomain string) (int64, error)
+	RetryAccountMoveJob(ctx context.Context, arg RetryAccountMoveJobParams) error
 	RevokeOAuthAccessGrant(ctx context.Context, token string) error
 	RevokeOAuthAccessToken(ctx context.Context, token string) error
 	RevokeOAuthAccessTokenByRefresh(ctx context.Context, refreshToken pgtype.Text) error
@@ -749,6 +777,8 @@ type Querier interface {
 	SearchAccountsV2(ctx context.Context, arg SearchAccountsV2Params) ([]Account, error)
 	SearchHashtags(ctx context.Context, arg SearchHashtagsParams) ([]Tag, error)
 	SearchStatuses(ctx context.Context, arg SearchStatusesParams) ([]SearchStatusesRow, error)
+	SetAccountMoveRequest(ctx context.Context, arg SetAccountMoveRequestParams) error
+	SetAccountMovedTo(ctx context.Context, arg SetAccountMovedToParams) error
 	SumNotificationRequestNotifications(ctx context.Context, accountID int64) (int64, error)
 	// Suspends an account with the given origin. An account that is suspended
 	// already keeps the time of its suspension.

@@ -19,6 +19,8 @@ import (
 
 const defaultActorRefresh = 24 * time.Hour
 
+var errRemoteActorURIConflict = errors.New("remote actor URI conflicts with the existing account")
+
 // RemoteActorStore describes persistence needed for remote actor resolution.
 type RemoteActorStore interface {
 	GetAccountByUsername(ctx context.Context, username string) (db.Account, error)
@@ -354,6 +356,9 @@ func (r *RemoteActorResolver) upsertAccount(ctx context.Context, cachedFound boo
 			if err != nil {
 				return db.Account{}, err
 			}
+		}
+		if account.Uri != actorURI {
+			return db.Account{}, errRemoteActorURIConflict
 		}
 
 		if _, err := r.store.CreateAccountStats(ctx, account.ID); err != nil && !isUniqueViolation(err) {

@@ -559,6 +559,8 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	updateService := federation.NewUpdateService(queries, cfg.FederationDomain(), federationHandler.ActorFetcher())
 	deleteService := federation.NewDeleteService(queries, cfg.FederationDomain())
 	flagService := federation.NewFlagService(queries, cfg.FederationDomain(), federationHandler.ActorFetcher())
+	moveService := federation.NewMoveService(pool, cfg.FederationDomain())
+	moveWorker := federation.NewMoveFollowerWorker(pool, cfg.FederationDomain(), deliveryService.DeliverActivity, deliveryEnqueuer)
 	if mailDeliverer != nil {
 		flagService.SetMailDeliverer(mailDeliverer)
 	}
@@ -580,6 +582,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	federationHandler.RegisterInboxHandler(activitypub.TypeUpdate, updateService.HandleUpdate)
 	federationHandler.RegisterInboxHandler(activitypub.TypeDelete, deleteService.HandleDelete)
 	federationHandler.RegisterInboxHandler(activitypub.TypeFlag, flagService.HandleFlag)
+	federationHandler.RegisterInboxHandler(activitypub.TypeMove, moveService.HandleMove)
 	federationHandler.RegisterRoutes(mux)
 
 	compatHandler := compatapi.NewHandler(queries, cfg, federationHandler)
@@ -758,6 +761,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 
 	srv := web.NewServer(addr, handler)
 
+	go moveWorker.Run(ctx, logger)
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Error("Server error", "error", err)
