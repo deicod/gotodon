@@ -77,7 +77,7 @@ func TestMoveInboxAndRemoteRefollow(t *testing.T) {
 	move := newTestMove(sourceURI, targetURI)
 	deliver := func(path string, key inboxKey, activity *activitypub.Activity, want int) {
 		t.Helper()
-		response := postMoveActivity(t, mux, path, key, activity)
+		response := postMoveActivity(t, mux, "https://"+moveLocalDomain+path, key, activity)
 		if response.Code != want {
 			t.Fatalf("%s to %s returned %d, want %d: %s", activity.Type, path, response.Code, want, response.Body)
 		}
@@ -257,19 +257,19 @@ func TestMoveFailedOrBlockedRefollowKeepsOldFollows(t *testing.T) {
 	}
 
 	failedCalls, cancellations := 0, 0
-	var sentID string
+	var sent *activitypub.Activity
 	worker := NewMoveFollowerWorker(f.pool, moveLocalDomain, func(_ context.Context, actor db.Account, _ string, activity *activitypub.Activity) error {
 		if actor.ID != follower {
 			t.Fatalf("Follow sent for blocked follower %d", actor.ID)
 		}
 		failedCalls++
-		sentID = activity.ID
+		sent = activity
 		return errors.New("connection lost waiting for Follow delivery response")
 	}, moveTestEnqueuer(func(actor db.Account, inbox string, activity *activitypub.Activity) error {
-		if actor.ID != follower || inbox != targetURI+"/inbox" ||
-			activity.Type != activitypub.TypeUndo || activity.ActivityObject != sentID {
+		if actor.ID != follower || inbox != targetURI+"/inbox" {
 			t.Fatalf("unexpected Undo to %s: %+v", inbox, activity)
 		}
+		assertMoveUndoReferencesFollow(t, activity, sent)
 		cancellations++
 		return nil
 	}))
@@ -322,10 +322,10 @@ func TestMoveCancellationAfterDelivery(t *testing.T) {
 				sent = activity
 				return nil
 			}, moveTestEnqueuer(func(actor db.Account, inbox string, activity *activitypub.Activity) error {
-				if actor.ID != follower || inbox != targetURI+"/inbox" ||
-					activity.Type != activitypub.TypeUndo || activity.ActivityObject != sent.ID {
+				if actor.ID != follower || inbox != targetURI+"/inbox" {
 					t.Fatalf("unexpected Undo to %s: %+v", inbox, activity)
 				}
+				assertMoveUndoReferencesFollow(t, activity, sent)
 				undos = append(undos, activity)
 				if len(undos) == 1 {
 					return errors.New("Undo queue unavailable")
@@ -383,7 +383,51 @@ func TestMoveCancellationAfterDelivery(t *testing.T) {
 				t.Fatalf("cancellation retries = %+v", undos)
 			}
 			f.assertCount("SELECT count(*) FROM account_move_jobs", 0)
+			assertMoveUndoReceived(t, undos[1], sent, tt.acceptEarly)
 		})
+	}
+}
+
+func assertMoveUndoReferencesFollow(t *testing.T, undo, sent *activitypub.Activity) {
+	t.Helper()
+	follow, ok := undo.ActivityObject.(*activitypub.Activity)
+	if !ok || sent == nil || undo.Type != activitypub.TypeUndo || undo.Actor != sent.Actor ||
+		follow.Type != activitypub.TypeFollow || follow.ID != sent.ID || follow.Actor != sent.Actor ||
+		follow.ActivityObject != sent.ActivityObject {
+		t.Fatalf("Undo must embed the sent Follow: got %+v, sent %+v", follow, sent)
+	}
+}
+
+func assertMoveUndoReceived(t *testing.T, undo, sent *activitypub.Activity, accepted bool) {
+	t.Helper()
+	followerURI := extractActorURI(sent.Actor)
+	targetURI := extractObjectURI(sent.ActivityObject)
+	key, publicKey := newInboxKey(t, followerURI)
+	follower := db.Account{ID: 1, Uri: followerURI, PublicKey: publicKey,
+		Domain: pgtype.Text{String: activitypub.ExtractDomain(followerURI), Valid: true}}
+	target := db.Account{ID: 2, Uri: targetURI}
+	store := newUndoStore()
+	store.accounts[followerURI] = follower
+	store.accounts[targetURI] = target
+	relation := followKey{accountID: follower.ID, targetID: target.ID}
+	followURI := pgtype.Text{String: sent.ID, Valid: true}
+	if accepted {
+		store.follows[relation] = db.Follow{AccountID: follower.ID, TargetAccountID: target.ID, Uri: followURI}
+	} else {
+		store.followRequests[relation] = db.FollowRequest{AccountID: follower.ID, TargetAccountID: target.ID, Uri: followURI}
+	}
+
+	domain := activitypub.ExtractDomain(targetURI)
+	handler := apihandler.NewFederationHandler(cachedActorStore{accounts: store.accounts}, domain)
+	handler.RegisterInboxHandler(activitypub.TypeUndo, NewUndoService(store, domain).HandleUndo)
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	response := postMoveActivity(t, mux, "https://"+domain+"/inbox", key, undo)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("recipient inbox returned %d for Undo: %s", response.Code, response.Body)
+	}
+	if len(store.followRequests) != 0 || len(store.follows) != 0 {
+		t.Fatal("recipient inbox left the cancelled Follow in place")
 	}
 }
 
@@ -456,13 +500,13 @@ func moveActorDocument(uri, key string, aliases any) map[string]any {
 	}
 }
 
-func postMoveActivity(t *testing.T, handler http.Handler, path string, key inboxKey, activity *activitypub.Activity) *httptest.ResponseRecorder {
+func postMoveActivity(t *testing.T, handler http.Handler, inbox string, key inboxKey, activity *activitypub.Activity) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(activity)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := httptest.NewRequest(http.MethodPost, "https://"+moveLocalDomain+path, bytes.NewReader(body))
+	request := httptest.NewRequest(http.MethodPost, inbox, bytes.NewReader(body))
 	request.Header.Set("Content-Type", activitypub.ActivityPubContentType)
 	signer, err := activitypub.NewHTTPSigner(key.id, key.privatePEM)
 	if err != nil {

@@ -308,12 +308,13 @@ func (w *MoveFollowerWorker) undoCancelledRefollow(ctx context.Context, q *db.Qu
 	if err != nil || follower.Domain.Valid {
 		return finishMoveJob(ctx, q, job)
 	}
-	// Refer to the exact Follow so a subsequent independent follow of
-	// this destination is not affected when the Undo is retried.
 	followURI := followActivityID(w.localDomain, job.RequestedFollowID.Int64)
 	undo := &activitypub.Activity{
 		Context: activitypub.DefaultContext(), Type: activitypub.TypeUndo,
-		ID: followURI + "#move-cancel", Actor: actorURI, ActivityObject: followURI,
+		ID: followURI + "#move-cancel", Actor: actorURI,
+		ActivityObject: &activitypub.Activity{
+			Type: activitypub.TypeFollow, ID: followURI, Actor: actorURI, ActivityObject: job.RefollowTargetUri,
+		},
 	}
 	if err := w.enqueue.Enqueue(localActor, job.RefollowInbox, undo); err != nil {
 		return w.retryMoveFollow(ctx, q, logger, job, err)
