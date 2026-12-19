@@ -12,6 +12,22 @@ import (
 	"github.com/deicod/gotodon/pkg/activitypub"
 )
 
+func (s *fakeStore) AcceptRemoteFollowRequest(_ context.Context, arg db.AcceptRemoteFollowRequestParams) error {
+	key := followKey{accountID: arg.AccountID, targetID: arg.TargetAccountID}
+	request, exists := s.followRequests[key]
+	if !exists {
+		return nil
+	}
+	if _, exists := s.follows[key]; !exists {
+		s.follows[key] = db.Follow{
+			AccountID: arg.AccountID, TargetAccountID: arg.TargetAccountID,
+			ShowReblogs: request.ShowReblogs, Notify: request.Notify, Languages: request.Languages,
+		}
+	}
+	delete(s.followRequests, key)
+	return nil
+}
+
 func TestFollowResponseService_AcceptCreatesFollow(t *testing.T) {
 	store := newFakeStore()
 	local := db.Account{

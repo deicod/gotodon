@@ -1837,6 +1837,7 @@ func (h *AccountsHandler) Follow(w http.ResponseWriter, r *http.Request) {
 			followReq, err := h.queries.CreateFollowRequest(ctx, db.CreateFollowRequestParams{
 				AccountID:       accountID,
 				TargetAccountID: targetID,
+				ShowReblogs:     true,
 			})
 			if err != nil {
 				if pgErr, ok := err.(*pgconn.PgError); ok && pgErr.Code == "23505" {

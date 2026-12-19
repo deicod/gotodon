@@ -255,3 +255,25 @@ AND account_id = ANY(@account_ids::bigint[]);
 SELECT * FROM blocks
 WHERE target_account_id = $1
 AND account_id = ANY(@account_ids::bigint[]);
+
+-- name: AcceptRemoteFollowRequest :exec
+-- Preserve the request's settings and carry its list memberships over before
+-- deleting it. An existing accepted follow keeps its settings.
+WITH request AS (
+    SELECT * FROM follow_requests
+    WHERE follow_requests.account_id = $1 AND follow_requests.target_account_id = $2
+    FOR UPDATE
+), accepted AS (
+    INSERT INTO follows (account_id, target_account_id, show_reblogs, notify, languages)
+    SELECT request.account_id, request.target_account_id, request.show_reblogs, request.notify, request.languages FROM request
+    ON CONFLICT (account_id, target_account_id) DO UPDATE SET account_id = EXCLUDED.account_id
+    RETURNING id
+), lists AS (
+    UPDATE list_accounts SET follow_id = accepted.id, follow_request_id = NULL
+    FROM request, accepted WHERE list_accounts.follow_request_id = request.id
+    RETURNING list_accounts.id
+)
+DELETE FROM follow_requests
+USING request
+-- Wait for the list rows to be transferred before the request can cascade.
+WHERE follow_requests.id = request.id AND (SELECT count(*) FROM lists) >= 0;

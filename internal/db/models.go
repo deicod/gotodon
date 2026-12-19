@@ -116,6 +116,16 @@ type AccountModerationNote struct {
 	UpdatedAt       pgtype.Timestamptz `db:"updated_at" json:"updated_at"`
 }
 
+type AccountMoveJob struct {
+	MigrationID       int64              `db:"migration_id" json:"migration_id"`
+	SourceFollowID    int64              `db:"source_follow_id" json:"source_follow_id"`
+	FollowerID        int64              `db:"follower_id" json:"follower_id"`
+	RequestedFollowID pgtype.Int8        `db:"requested_follow_id" json:"requested_follow_id"`
+	FollowDelivered   bool               `db:"follow_delivered" json:"follow_delivered"`
+	Attempts          int32              `db:"attempts" json:"attempts"`
+	RunAt             pgtype.Timestamptz `db:"run_at" json:"run_at"`
+}
+
 type AccountNote struct {
 	ID              int64              `db:"id" json:"id"`
 	AccountID       int64              `db:"account_id" json:"account_id"`

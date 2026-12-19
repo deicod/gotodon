@@ -15,8 +15,7 @@ import (
 // FollowResponseStore describes the persistence needed for follow responses.
 type FollowResponseStore interface {
 	GetAccountByURI(ctx context.Context, uri string) (db.Account, error)
-	GetFollowRequest(ctx context.Context, arg db.GetFollowRequestParams) (db.FollowRequest, error)
-	CreateFollow(ctx context.Context, arg db.CreateFollowParams) (db.Follow, error)
+	AcceptRemoteFollowRequest(ctx context.Context, arg db.AcceptRemoteFollowRequestParams) error
 	DeleteFollowRequest(ctx context.Context, arg db.DeleteFollowRequestParams) error
 }
 
@@ -100,42 +99,16 @@ func (s *FollowResponseService) handleResponse(ctx context.Context, activity *ac
 		return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Cannot follow self"}
 	}
 
-	_, err = s.store.GetFollowRequest(ctx, db.GetFollowRequestParams{
-		AccountID:       followerAccount.ID,
-		TargetAccountID: targetAccount.ID,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		return err
-	}
-
 	if accepted {
-		if err := s.ensureFollow(ctx, followerAccount.ID, targetAccount.ID); err != nil {
-			return err
-		}
+		return s.store.AcceptRemoteFollowRequest(ctx, db.AcceptRemoteFollowRequestParams{
+			AccountID:       followerAccount.ID,
+			TargetAccountID: targetAccount.ID,
+		})
 	}
-
-	_ = s.store.DeleteFollowRequest(ctx, db.DeleteFollowRequestParams{
+	return s.store.DeleteFollowRequest(ctx, db.DeleteFollowRequestParams{
 		AccountID:       followerAccount.ID,
 		TargetAccountID: targetAccount.ID,
 	})
-
-	return nil
-}
-
-func (s *FollowResponseService) ensureFollow(ctx context.Context, followerID, targetID int64) error {
-	_, err := s.store.CreateFollow(ctx, db.CreateFollowParams{
-		AccountID:       followerID,
-		TargetAccountID: targetID,
-		ShowReblogs:     true,
-		Notify:          false,
-	})
-	if err != nil && !isUniqueViolation(err) {
-		return err
-	}
-	return nil
 }
 
 func parseFollowReference(value any) (followReference, error) {
