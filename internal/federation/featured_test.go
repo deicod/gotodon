@@ -3,6 +3,7 @@ package federation
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -117,19 +118,30 @@ func TestFeaturedInboxMembership(t *testing.T) {
 	deliver(personalInbox, ownerKey, 1, add, accepted)
 	assertPins(ownerID, post)
 
-	foreign := remove
-	foreign.Actor = otherActor
-	deliver(inbox, otherKey, 2, foreign, accepted)
-	foreign.Type = activitypub.TypeAdd
-	foreign.Target = otherTarget
-	deliver(inbox, otherKey, 2, foreign, accepted)
-	assertPins(ownerID, post)
+	otherAdd := activitypub.Activity{Type: activitypub.TypeAdd, Actor: otherActor, Target: otherTarget, ActivityObject: otherPost}
+	actorFetcher.err = errors.New("actor document temporarily unavailable")
+	deliver(inbox, otherKey, 2, otherAdd, http.StatusInternalServerError)
 	assertPins(otherID)
 	if actorFetcher.calls != 1 {
 		t.Fatalf("actor metadata fetches = %d, want 1", actorFetcher.calls)
 	}
-	foreign.ActivityObject = otherPost
+	actorFetcher.err = nil
+	// An incomplete account can also be fresh. Retrying the same delivery
+	// still needs to fetch the advertised collection before creating the pin.
+	f.exec(`UPDATE accounts SET last_webfingered_at = now() WHERE id = $1`, otherID)
+	deliver(inbox, otherKey, 2, otherAdd, accepted)
+	assertPins(otherID, otherPost)
+	if actorFetcher.calls != 2 {
+		t.Fatalf("actor metadata fetches = %d, want 2", actorFetcher.calls)
+	}
+
+	foreign := remove
+	foreign.Actor = otherActor
 	deliver(inbox, otherKey, 3, foreign, accepted)
+	foreign.Type = activitypub.TypeAdd
+	foreign.Target = otherTarget
+	deliver(inbox, otherKey, 3, foreign, accepted)
+	assertPins(ownerID, post)
 	assertPins(otherID, otherPost)
 
 	deliver(inbox, inboxKey{}, 3, remove, http.StatusUnauthorized)

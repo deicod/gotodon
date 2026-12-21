@@ -164,41 +164,39 @@ func (r *RemoteActorResolver) resolveByActorURI(ctx context.Context, actorURI, p
 		return r.store.GetAccountByURI(ctx, actorURI)
 	}
 
-	var cached db.Account
-	cachedFound := false
-	account, err := r.store.GetAccountByURI(ctx, actorURI)
-	if err == nil {
-		cached = account
-		cachedFound = true
-		if !r.isStale(account) {
-			return account, nil
+	cached, err := r.store.GetAccountByURI(ctx, actorURI)
+	cachedFound := err == nil
+	if cachedFound {
+		if !r.isStale(cached) || r.tryAsyncRefresh(ctx, cached.Uri) {
+			return cached, nil
 		}
-		if r.tryAsyncRefresh(ctx, account.Uri) {
-			return account, nil
-		}
-	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return db.Account{}, err
 	}
 
+	account, err := r.refreshFromActor(ctx, cached, actorURI, profileURL, acctUsername, acctDomain)
+	if err != nil && cachedFound {
+		return cached, nil
+	}
+	return account, err
+}
+
+// refreshFromActor fetches and persists actor metadata synchronously. Callers
+// can use cached profiles on failure when their operation permits it.
+func (r *RemoteActorResolver) refreshFromActor(ctx context.Context, account db.Account, actorURI, profileURL, acctUsername, acctDomain string) (db.Account, error) {
+	if r.store == nil {
+		return db.Account{}, errors.New("actor resolver store missing")
+	}
 	if r.fetcher == nil {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor fetcher unavailable")
 	}
 
 	payload, err := r.fetcher.FetchActorPayload(ctx, actorURI)
 	if err != nil {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, err
 	}
 
 	if payload.ID != "" && payload.ID != actorURI {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor id mismatch")
 	}
 	if payload.ID == "" {
@@ -206,35 +204,20 @@ func (r *RemoteActorResolver) resolveByActorURI(ctx context.Context, actorURI, p
 	}
 
 	if payload.Type != "" && !isActorType(payload.Type) {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, fmt.Errorf("unsupported actor type %q", payload.Type)
 	}
 	if payload.Inbox == "" {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor inbox missing")
 	}
 	if !payload.HasPublicKey || payload.PublicKey == "" {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor public key missing")
 	}
 
 	domain := activitypub.ExtractDomain(actorURI)
 	if domain == "" {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor domain missing")
 	}
 	if acctDomain != "" && !strings.EqualFold(domain, acctDomain) {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor domain mismatch")
 	}
 
@@ -246,27 +229,14 @@ func (r *RemoteActorResolver) resolveByActorURI(ctx context.Context, actorURI, p
 		username = actorUsername(nil, actorURI)
 	}
 	if username == "" {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor username missing")
 	}
 	if acctUsername != "" && payload.PreferredUsername != "" &&
 		!strings.EqualFold(payload.PreferredUsername, acctUsername) {
-		if cachedFound {
-			return cached, nil
-		}
 		return db.Account{}, errors.New("actor username mismatch")
 	}
 
-	account, err = r.upsertAccount(ctx, cachedFound, account, payload, username, domain, actorURI, profileURL)
-	if err != nil {
-		if cachedFound {
-			return cached, nil
-		}
-		return db.Account{}, err
-	}
-	return account, nil
+	return r.upsertAccount(ctx, account.ID != 0, account, payload, username, domain, actorURI, profileURL)
 }
 
 func (r *RemoteActorResolver) tryAsyncRefresh(ctx context.Context, actorURI string) bool {

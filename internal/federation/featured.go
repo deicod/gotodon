@@ -67,10 +67,11 @@ func (s *FeaturedService) HandleChange(ctx context.Context, activity *activitypu
 	if account.ID != 0 && (!account.Domain.Valid || account.SuspendedAt.Valid) {
 		return nil
 	}
-	if account.FeaturedCollectionUrl.String == "" && s.actorResolver != nil {
+	if (!account.FeaturedCollectionUrl.Valid || account.FeaturedCollectionUrl.String == "") && s.actorResolver != nil {
 		// Accounts first seen through a Follow or a Create may have only a key
-		// and basic profile fields. Resolve the actor's advertised collection.
-		account, err = s.actorResolver.ResolveAccount(ctx, actorURI)
+		// and basic profile fields. The advertised collection is required to
+		// decide whether the activity can change a pin.
+		account, err = s.actorResolver.refreshFromActor(ctx, account, actorURI, "", "", "")
 		if err != nil {
 			return err
 		}

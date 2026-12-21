@@ -457,20 +457,23 @@ func TestRemoteActorResolver_FallsBackOnRefreshFailure(t *testing.T) {
 	})
 
 	webfinger := &stubWebFinger{err: errors.New("webfinger down")}
+	fetcher := &resolverActorFetcher{err: errors.New("actor document unavailable")}
 
 	resolver := NewRemoteActorResolver(store, "local.test")
 	resolver.webfinger = webfinger
-	resolver.fetcher = &resolverActorFetcher{}
+	resolver.fetcher = fetcher
 	resolver.now = func() time.Time { return now }
 
-	got, err := resolver.ResolveAccount(context.Background(), "alice@remote.test")
-	if err != nil {
-		t.Fatalf("ResolveAccount error: %v", err)
-	}
-	if got.DisplayName != "Cached" {
-		t.Fatalf("display name = %q, want Cached", got.DisplayName)
+	for _, input := range []string{"alice@remote.test", account.Uri} {
+		got, err := resolver.ResolveAccount(context.Background(), input)
+		if err != nil || got.ID != account.ID || got.DisplayName != "Cached" {
+			t.Fatalf("ResolveAccount(%q) = %d %q, %v, want cached account", input, got.ID, got.DisplayName, err)
+		}
 	}
 	if webfinger.calls != 1 {
 		t.Fatalf("webfinger calls = %d, want 1", webfinger.calls)
+	}
+	if fetcher.calls != 1 {
+		t.Fatalf("actor metadata fetches = %d, want 1", fetcher.calls)
 	}
 }
