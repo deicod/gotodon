@@ -5,6 +5,12 @@ SELECT * FROM quotes WHERE id = $1;
 -- name: GetQuoteByStatusID :one
 SELECT * FROM quotes WHERE status_id = $1;
 
+-- name: GetAcceptedQuoteTargetURI :one
+SELECT target.uri FROM quotes q
+JOIN statuses target ON target.id = q.quoted_status_id
+WHERE q.status_id = sqlc.arg('status_id') AND q.account_id = sqlc.arg('account_id')
+  AND q.state = 1 AND target.deleted_at IS NULL AND target.reblog_of_id IS NULL;
+
 -- name: GetQuotesByQuotedStatusID :many
 SELECT sqlc.embed(q), sqlc.embed(s) FROM quotes q
 JOIN statuses s ON s.id = q.status_id

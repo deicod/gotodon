@@ -423,6 +423,7 @@ type Querier interface {
 	EnqueueAccountMoveFollowers(ctx context.Context, arg EnqueueAccountMoveFollowersParams) error
 	ExistsTombstone(ctx context.Context, uri string) (bool, error)
 	FinishAccountMoveJob(ctx context.Context, arg FinishAccountMoveJobParams) error
+	GetAcceptedQuoteTargetURI(ctx context.Context, arg GetAcceptedQuoteTargetURIParams) (pgtype.Text, error)
 	GetAccountAliasByURI(ctx context.Context, arg GetAccountAliasByURIParams) (AccountAlias, error)
 	// Account Aliases queries (for account migration)
 	GetAccountAliases(ctx context.Context, accountID int64) ([]AccountAlias, error)

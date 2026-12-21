@@ -33,17 +33,14 @@ type QuoteRequestService struct {
 	pool            *pgxpool.Pool
 	queries         *db.Queries
 	resolver        *RemoteActorResolver
-	create          *CreateService
 	delivery        DeliveryEnqueuer
 	localDomain     string
 	fetchInstrument func(context.Context, db.Account, string) (map[string]any, error)
 }
 
-func NewQuoteRequestService(pool *pgxpool.Pool, localDomain string, resolver *RemoteActorResolver, fetcher activitypub.ActorFetcher, delivery DeliveryEnqueuer) *QuoteRequestService {
-	q := db.New(pool)
+func NewQuoteRequestService(pool *pgxpool.Pool, localDomain string, resolver *RemoteActorResolver, delivery DeliveryEnqueuer) *QuoteRequestService {
 	return &QuoteRequestService{
-		pool: pool, queries: q, resolver: resolver,
-		create:   NewCreateService(q, localDomain, fetcher),
+		pool: pool, queries: db.New(pool), resolver: resolver,
 		delivery: delivery, localDomain: localDomain, fetchInstrument: fetchQuoteInstrument,
 	}
 }
@@ -331,12 +328,16 @@ func (s *QuoteRequestService) resolveInstrument(ctx context.Context, request quo
 	uri := pgtype.Text{String: request.instrument, Valid: true}
 	status, err := s.queries.GetStatusByURI(ctx, uri)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Keep the instrument's audience. The QuoteRequest's own addresses
-		// grant no other recipients access to the Note.
-		err = s.create.handleCreate(ctx, &activitypub.Activity{
-			Type: activitypub.TypeCreate, Actor: request.actor, ActivityObject: payload,
-		}, createOptions{skipMentions: true, verifiedQuote: true})
-		if err != nil {
+		// Commit the Note and its recipients together. A later Create skips
+		// known Notes, so it cannot complete a partially imported audience.
+		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			creator := NewCreateService(s.queries.WithTx(tx), s.localDomain, nil)
+			return creator.handleCreate(ctx, &activitypub.Activity{
+				Type: activitypub.TypeCreate, Actor: request.actor, ActivityObject: payload,
+			}, createOptions{verifiedQuoteAuthor: &requester})
+		})
+		var pgErr *pgconn.PgError
+		if err != nil && !(errors.As(err, &pgErr) && pgErr.ConstraintName == "index_statuses_on_uri") {
 			return db.Status{}, err
 		}
 		status, err = s.queries.GetStatusByURI(ctx, uri)

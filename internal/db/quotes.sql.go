@@ -161,6 +161,25 @@ func (q *Queries) DeleteQuote(ctx context.Context, id int64) error {
 	return err
 }
 
+const getAcceptedQuoteTargetURI = `-- name: GetAcceptedQuoteTargetURI :one
+SELECT target.uri FROM quotes q
+JOIN statuses target ON target.id = q.quoted_status_id
+WHERE q.status_id = $1 AND q.account_id = $2
+  AND q.state = 1 AND target.deleted_at IS NULL AND target.reblog_of_id IS NULL
+`
+
+type GetAcceptedQuoteTargetURIParams struct {
+	StatusID  int64 `db:"status_id" json:"status_id"`
+	AccountID int64 `db:"account_id" json:"account_id"`
+}
+
+func (q *Queries) GetAcceptedQuoteTargetURI(ctx context.Context, arg GetAcceptedQuoteTargetURIParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getAcceptedQuoteTargetURI, arg.StatusID, arg.AccountID)
+	var uri pgtype.Text
+	err := row.Scan(&uri)
+	return uri, err
+}
+
 const getInboundQuoteRequest = `-- name: GetInboundQuoteRequest :one
 SELECT id, activity_uri, requester_id, target_status_id, instrument_uri, quote_id, response_queued FROM inbound_quote_requests WHERE activity_uri = $1
 `

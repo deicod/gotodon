@@ -49,12 +49,14 @@ func newQuoteFixture(t *testing.T) *quoteFixture {
 		quoteActorURI, actorPublic, quoteActorURI+"/inbox")
 	handler := apihandler.NewFederationHandler(f.queries, quoteLocalDomain)
 	responses := &recordingEnqueuer{}
-	service := NewQuoteRequestService(f.pool, quoteLocalDomain, NewRemoteActorResolver(f.queries, quoteLocalDomain), handler.ActorFetcher(), responses)
+	service := NewQuoteRequestService(f.pool, quoteLocalDomain, NewRemoteActorResolver(f.queries, quoteLocalDomain), responses)
 	service.fetchInstrument = func(context.Context, db.Account, string) (map[string]any, error) {
 		t.Error("unexpected instrument fetch")
 		return nil, errors.New("unexpected fetch")
 	}
 	handler.RegisterInboxHandler(activitypub.TypeQuoteRequest, service.HandleQuoteRequest)
+	handler.RegisterInboxHandler(activitypub.TypeCreate, NewCreateService(f.queries, quoteLocalDomain, handler.ActorFetcher()).HandleCreate)
+	handler.RegisterInboxHandler(activitypub.TypeUpdate, NewUpdateService(f.queries, quoteLocalDomain, handler.ActorFetcher()).HandleUpdate)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	signer, err := activitypub.NewHTTPSigner(actorKey.id, actorKey.privatePEM)
@@ -261,6 +263,89 @@ func TestQuoteRequestInbox_ConcurrentDeliveries(t *testing.T) {
 		t.Errorf("queued %d responses, want 1", n)
 	}
 	f.assertCount("SELECT count(*) FROM quotes WHERE state = 1", 1)
+}
+
+func TestQuoteRequestInbox_PreservesDirectRecipientsBeforeCreate(t *testing.T) {
+	f := newQuoteFixture(t)
+	carolURI := "https://local.example/users/carol"
+	daveURI := "https://local.example/users/dave"
+	carol := f.insert("INSERT INTO accounts (username, uri) VALUES ('carol', $1) RETURNING id", carolURI)
+	f.insert("INSERT INTO accounts (username, uri) VALUES ('dave', $1) RETURNING id", daveURI)
+	request := testQuoteRequest("direct-before-create", f.target("original", httpVisibilityPublic, activitypub.QuoteApprovalPublic))
+	note := request.Instrument.(map[string]any)
+	note["to"] = []string{quoteAuthorURI}
+	note["cc"] = []string{carolURI}
+	note["tag"] = []any{map[string]any{"type": "Mention", "href": daveURI, "name": "@dave"}}
+	request.To = []string{daveURI}
+	if rec := postQuoteRequest(t, f.mux, "/inbox", f.signer, request); rec.Code != http.StatusAccepted {
+		t.Fatalf("QuoteRequest: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(f.outbound.calls) != 1 || f.outbound.calls[0].activity.Type != activitypub.TypeAccept {
+		t.Fatalf("deliveries = %+v, want one Accept", f.outbound.calls)
+	}
+	status, err := f.queries.GetStatusByURI(f.ctx, pgtype.Text{String: extractObjectURI(note), Valid: true})
+	if err != nil || status.Visibility != httpVisibilityDirect {
+		t.Fatalf("direct quoting post = %+v, %v", status, err)
+	}
+	assertRecipients := func() {
+		t.Helper()
+		f.assertCount("SELECT count(*) FROM mentions WHERE status_id = $1", 2, status.ID)
+		f.assertCount("SELECT count(*) FROM mentions WHERE status_id = $1 AND account_id IN ($2, $3)", 2, status.ID, f.author, carol)
+		f.assertCount(`SELECT count(*) FROM account_conversations
+			WHERE account_id IN ($1, $2) AND $3 = ANY(status_ids)`, 2, f.author, carol, status.ID)
+		f.assertCount("SELECT count(*) FROM notifications WHERE activity_type = 'Status' AND activity_id = $1", 0, status.ID)
+	}
+	assertRecipients()
+	create := &activitypub.Activity{
+		Type: activitypub.TypeCreate, Actor: quoteActorURI, ID: quoteActorURI + "/creates/direct-before-create",
+		ActivityObject: note,
+	}
+	if rec := postQuoteRequest(t, f.mux, "/users/carol/inbox", f.signer, create); rec.Code != http.StatusAccepted {
+		t.Fatalf("Create after QuoteRequest: %d %s", rec.Code, rec.Body.String())
+	}
+	assertRecipients()
+}
+
+func TestQuoteRequestInbox_UpdatesAcceptedContentlessQuote(t *testing.T) {
+	f := newQuoteFixture(t)
+	target := f.target("original", httpVisibilityPublic, activitypub.QuoteApprovalPublic)
+	request := testQuoteRequest("quote-only", target)
+	if rec := postQuoteRequest(t, f.mux, "/inbox", f.signer, request); rec.Code != http.StatusAccepted {
+		t.Fatalf("QuoteRequest: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(f.outbound.calls) != 1 || f.outbound.calls[0].activity.Type != activitypub.TypeAccept {
+		t.Fatalf("deliveries = %+v, want one Accept", f.outbound.calls)
+	}
+	note := request.Instrument.(map[string]any)
+	note["content"] = ""
+	note["attachment"] = []any{}
+	note["summary"] = "Updated content warning"
+	note["sensitive"] = true
+	note["quoteAuthorization"] = f.outbound.calls[0].activity.Result
+	update := &activitypub.Activity{
+		Type: activitypub.TypeUpdate, Actor: quoteActorURI, ID: quoteActorURI + "/updates/quote-only",
+		ActivityObject: note,
+	}
+	if rec := postQuoteRequest(t, f.mux, "/inbox", f.signer, update); rec.Code != http.StatusAccepted {
+		t.Fatalf("Update with same quote: %d %s", rec.Code, rec.Body.String())
+	}
+	statusURI := pgtype.Text{String: extractObjectURI(note), Valid: true}
+	status, err := f.queries.GetStatusByURI(f.ctx, statusURI)
+	if err != nil || status.Text != "" || status.SpoilerText != "Updated content warning" || !status.Sensitive {
+		t.Fatalf("updated quote-only post = %+v, %v", status, err)
+	}
+
+	note["summary"] = "Unapproved change"
+	note["quote"] = quoteAuthorURI + "/statuses/different"
+	if rec := postQuoteRequest(t, f.mux, "/inbox", f.signer, update); rec.Code != http.StatusBadRequest {
+		t.Fatalf("Update with changed quote: %d %s", rec.Code, rec.Body.String())
+	}
+	note["quote"] = target
+	f.exec("UPDATE quotes SET state = 3 WHERE status_id = $1", status.ID)
+	if rec := postQuoteRequest(t, f.mux, "/inbox", f.signer, update); rec.Code != http.StatusBadRequest {
+		t.Fatalf("Update with revoked quote: %d %s", rec.Code, rec.Body.String())
+	}
+	f.assertCount("SELECT count(*) FROM status_edits WHERE status_id = $1", 1, status.ID)
 }
 
 func TestQuoteRequestInbox_PolicyAndAudience(t *testing.T) {

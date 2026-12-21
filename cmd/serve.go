@@ -561,7 +561,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	flagService := federation.NewFlagService(queries, cfg.FederationDomain(), federationHandler.ActorFetcher())
 	moveService := federation.NewMoveService(pool, cfg.FederationDomain())
 	featuredService := federation.NewFeaturedService(queries, cfg.FederationDomain(), remoteActorResolver, remoteStatusFetcher)
-	quoteRequestService := federation.NewQuoteRequestService(pool, cfg.FederationDomain(), remoteActorResolver, federationHandler.ActorFetcher(), deliveryEnqueuer)
+	quoteRequestService := federation.NewQuoteRequestService(pool, cfg.FederationDomain(), remoteActorResolver, deliveryEnqueuer)
 	moveWorker := federation.NewMoveFollowerWorker(pool, cfg.FederationDomain(), deliveryService.DeliverActivity, deliveryEnqueuer)
 	if mailDeliverer != nil {
 		flagService.SetMailDeliverer(mailDeliverer)

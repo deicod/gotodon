@@ -24,8 +24,9 @@ func TestAcceptInboundQuoteRequiresMatchingPendingQuote(t *testing.T) {
 		VALUES ('alice', 'https://local.example/users/alice') RETURNING id`)
 	requester := readID(`INSERT INTO accounts (username, domain, uri)
 		VALUES ('bob', 'remote.example', 'https://remote.example/users/bob') RETURNING id`)
-	target := readID(`INSERT INTO statuses (account_id, text, local)
-		VALUES ($1, 'Target', true) RETURNING id`, author)
+	const targetURI = "https://local.example/users/alice/statuses/1"
+	target := readID(`INSERT INTO statuses (account_id, text, local, uri)
+		VALUES ($1, 'Target', true, $2) RETURNING id`, author, targetURI)
 	otherTarget := readID(`INSERT INTO statuses (account_id, text, local)
 		VALUES ($1, 'Other target', true) RETURNING id`, author)
 	instrument := readID(`INSERT INTO statuses (account_id, text, local)
@@ -52,8 +53,15 @@ func TestAcceptInboundQuoteRequiresMatchingPendingQuote(t *testing.T) {
 	if err != nil || quote.ID != quoteID || quote.State != 1 || quote.ActivityUri != args.RequestUri {
 		t.Fatalf("matching pending quote = %+v, %v", quote, err)
 	}
+	targetArgs := GetAcceptedQuoteTargetURIParams{StatusID: instrument, AccountID: requester}
+	if uri, err := q.GetAcceptedQuoteTargetURI(ctx, targetArgs); err != nil || !uri.Valid || uri.String != targetURI {
+		t.Fatalf("accepted quote target = %+v, %v", uri, err)
+	}
 	if _, err := q.UpdateQuoteState(ctx, UpdateQuoteStateParams{ID: quoteID, State: 3}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := q.GetAcceptedQuoteTargetURI(ctx, targetArgs); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("revoked quote target: %v", err)
 	}
 	if _, err := q.AcceptInboundQuote(ctx, args); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("revoked quote: %v", err)
