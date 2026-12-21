@@ -2095,6 +2095,20 @@ func (h *AccountsHandler) Statuses(w http.ResponseWriter, r *http.Request) {
 	limit := parseAccountLimit(web.QueryParam(r, "limit"), 20, 40)
 
 	if h.useDB() {
+		if parseBoolParam(web.QueryParam(r, "pinned")) {
+			viewerID, hasViewer := middleware.GetAccountID(r.Context())
+			statuses, err := h.queries.GetAccountPinnedStatuses(r.Context(), db.GetAccountPinnedStatusesParams{
+				AccountID: targetID,
+				ViewerID:  pgtype.Int8{Int64: viewerID, Valid: hasViewer},
+				Limit:     int32(limit),
+			})
+			if err != nil {
+				web.JSONError(w, http.StatusInternalServerError, "Failed to load pinned statuses")
+				return
+			}
+			web.JSON(w, http.StatusOK, SerializeStatuses(r.Context(), h.queries, h.cfg, statuses))
+			return
+		}
 		statuses, err := h.queries.GetAccountStatuses(r.Context(), db.GetAccountStatusesParams{
 			AccountID: targetID,
 			Limit:     int32(limit),

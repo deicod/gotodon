@@ -137,11 +137,57 @@ RETURNING *;
 -- name: UnpinStatus :exec
 DELETE FROM status_pins WHERE account_id = $1 AND status_id = $2;
 
+-- name: AddRemoteStatusPin :exec
+INSERT INTO status_pins (account_id, status_id)
+SELECT a.id, s.id
+FROM accounts a
+JOIN statuses s ON s.account_id = a.id
+WHERE a.id = sqlc.arg('account_id') AND s.id = sqlc.arg('status_id')
+  AND a.domain IS NOT NULL AND a.suspended_at IS NULL
+  AND a.featured_collection_url = sqlc.arg('collection_uri')::text
+  AND s.local IS NOT TRUE AND s.deleted_at IS NULL AND s.reblog_of_id IS NULL
+  AND s.visibility IN (0, 1, 2)
+ON CONFLICT (account_id, status_id) DO NOTHING;
+
+-- name: RemoveRemoteStatusPin :exec
+DELETE FROM status_pins p
+USING accounts a, statuses s
+WHERE p.account_id = a.id AND p.status_id = s.id AND s.account_id = a.id
+  AND a.id = sqlc.arg('account_id') AND s.id = sqlc.arg('status_id')
+  AND a.domain IS NOT NULL AND a.suspended_at IS NULL
+  AND a.featured_collection_url = sqlc.arg('collection_uri')::text
+  AND s.local IS NOT TRUE;
+
 -- name: GetPinnedStatuses :many
 SELECT s.* FROM statuses s
 JOIN status_pins sp ON sp.status_id = s.id
 WHERE sp.account_id = $1 AND s.deleted_at IS NULL
 ORDER BY sp.id DESC;
+
+-- name: GetAccountPinnedStatuses :many
+SELECT s.* FROM status_pins p
+JOIN statuses s ON s.id = p.status_id AND s.account_id = p.account_id
+JOIN accounts a ON a.id = p.account_id
+LEFT JOIN accounts viewer ON viewer.id = sqlc.narg('viewer_id') AND viewer.suspended_at IS NULL
+WHERE p.account_id = sqlc.arg('account_id') AND a.suspended_at IS NULL
+  AND s.deleted_at IS NULL AND s.reblog_of_id IS NULL
+  AND (viewer.id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM blocks b WHERE b.account_id = a.id AND b.target_account_id = viewer.id
+  ))
+  AND (viewer.domain IS NULL OR NOT EXISTS (
+    SELECT 1 FROM account_domain_blocks b WHERE b.account_id = a.id AND b.domain = viewer.domain
+  ))
+  AND (
+    s.visibility IN (0, 1) OR (s.visibility = 2 AND (
+      viewer.id = a.id OR EXISTS (
+        SELECT 1 FROM follows f WHERE f.account_id = viewer.id AND f.target_account_id = a.id
+      ) OR EXISTS (
+        SELECT 1 FROM mentions m WHERE m.status_id = s.id AND m.account_id = viewer.id
+      )
+    ))
+  )
+ORDER BY p.id DESC
+LIMIT sqlc.arg('limit');
 
 -- name: ListPinnedStatusIDs :many
 SELECT status_id FROM status_pins

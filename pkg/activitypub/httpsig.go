@@ -169,6 +169,7 @@ type RequestSignature struct {
 	params     map[string]string
 	signature  []byte
 	req        *http.Request
+	signedAt   time.Time
 	validUntil time.Time
 }
 
@@ -278,6 +279,11 @@ func (s *RequestSignature) ValidUntil() time.Time {
 	return s.validUntil
 }
 
+// SignedAt returns the time covered by the signature's (created) or Date header.
+func (s *RequestSignature) SignedAt() time.Time {
+	return s.signedAt
+}
+
 // Verify checks the signature against publicKeyPEM, a PKIX-encoded RSA public key.
 func (s *RequestSignature) Verify(publicKeyPEM string) error {
 	key, err := parseRSAPublicKey(publicKeyPEM)
@@ -351,6 +357,7 @@ func (s *RequestSignature) checkFreshness(now time.Time) error {
 	if now.After(validUntil) {
 		return fmt.Errorf("signature expired")
 	}
+	s.signedAt = created
 	s.validUntil = validUntil
 	return nil
 }

@@ -11,6 +11,30 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addRemoteStatusPin = `-- name: AddRemoteStatusPin :exec
+INSERT INTO status_pins (account_id, status_id)
+SELECT a.id, s.id
+FROM accounts a
+JOIN statuses s ON s.account_id = a.id
+WHERE a.id = $1 AND s.id = $2
+  AND a.domain IS NOT NULL AND a.suspended_at IS NULL
+  AND a.featured_collection_url = $3::text
+  AND s.local IS NOT TRUE AND s.deleted_at IS NULL AND s.reblog_of_id IS NULL
+  AND s.visibility IN (0, 1, 2)
+ON CONFLICT (account_id, status_id) DO NOTHING
+`
+
+type AddRemoteStatusPinParams struct {
+	AccountID     int64  `db:"account_id" json:"account_id"`
+	StatusID      int64  `db:"status_id" json:"status_id"`
+	CollectionUri string `db:"collection_uri" json:"collection_uri"`
+}
+
+func (q *Queries) AddRemoteStatusPin(ctx context.Context, arg AddRemoteStatusPinParams) error {
+	_, err := q.db.Exec(ctx, addRemoteStatusPin, arg.AccountID, arg.StatusID, arg.CollectionUri)
+	return err
+}
+
 const countAccountOutboxStatuses = `-- name: CountAccountOutboxStatuses :one
 SELECT COUNT(*) FROM statuses
 WHERE account_id = $1
@@ -207,6 +231,84 @@ func (q *Queries) GetAccountOutboxStatuses(ctx context.Context, arg GetAccountOu
 		arg.MinID,
 		arg.Limit,
 	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Status{}
+	for rows.Next() {
+		var i Status
+		if err := rows.Scan(
+			&i.ID,
+			&i.Uri,
+			&i.Text,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.InReplyToID,
+			&i.ReblogOfID,
+			&i.Url,
+			&i.Sensitive,
+			&i.Visibility,
+			&i.SpoilerText,
+			&i.Reply,
+			&i.Language,
+			&i.ConversationID,
+			&i.Local,
+			&i.AccountID,
+			&i.ApplicationID,
+			&i.InReplyToAccountID,
+			&i.PollID,
+			&i.DeletedAt,
+			&i.EditedAt,
+			&i.Trendable,
+			&i.OrderedMediaAttachmentIds,
+			&i.FetchedRepliesAt,
+			&i.QuoteApprovalPolicy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getAccountPinnedStatuses = `-- name: GetAccountPinnedStatuses :many
+SELECT s.id, s.uri, s.text, s.created_at, s.updated_at, s.in_reply_to_id, s.reblog_of_id, s.url, s.sensitive, s.visibility, s.spoiler_text, s.reply, s.language, s.conversation_id, s.local, s.account_id, s.application_id, s.in_reply_to_account_id, s.poll_id, s.deleted_at, s.edited_at, s.trendable, s.ordered_media_attachment_ids, s.fetched_replies_at, s.quote_approval_policy FROM status_pins p
+JOIN statuses s ON s.id = p.status_id AND s.account_id = p.account_id
+JOIN accounts a ON a.id = p.account_id
+LEFT JOIN accounts viewer ON viewer.id = $1 AND viewer.suspended_at IS NULL
+WHERE p.account_id = $2 AND a.suspended_at IS NULL
+  AND s.deleted_at IS NULL AND s.reblog_of_id IS NULL
+  AND (viewer.id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM blocks b WHERE b.account_id = a.id AND b.target_account_id = viewer.id
+  ))
+  AND (viewer.domain IS NULL OR NOT EXISTS (
+    SELECT 1 FROM account_domain_blocks b WHERE b.account_id = a.id AND b.domain = viewer.domain
+  ))
+  AND (
+    s.visibility IN (0, 1) OR (s.visibility = 2 AND (
+      viewer.id = a.id OR EXISTS (
+        SELECT 1 FROM follows f WHERE f.account_id = viewer.id AND f.target_account_id = a.id
+      ) OR EXISTS (
+        SELECT 1 FROM mentions m WHERE m.status_id = s.id AND m.account_id = viewer.id
+      )
+    ))
+  )
+ORDER BY p.id DESC
+LIMIT $3
+`
+
+type GetAccountPinnedStatusesParams struct {
+	ViewerID  pgtype.Int8 `db:"viewer_id" json:"viewer_id"`
+	AccountID int64       `db:"account_id" json:"account_id"`
+	Limit     int32       `db:"limit" json:"limit"`
+}
+
+func (q *Queries) GetAccountPinnedStatuses(ctx context.Context, arg GetAccountPinnedStatusesParams) ([]Status, error) {
+	rows, err := q.db.Query(ctx, getAccountPinnedStatuses, arg.ViewerID, arg.AccountID, arg.Limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1375,6 +1477,27 @@ func (q *Queries) PinStatus(ctx context.Context, arg PinStatusParams) (StatusPin
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const removeRemoteStatusPin = `-- name: RemoveRemoteStatusPin :exec
+DELETE FROM status_pins p
+USING accounts a, statuses s
+WHERE p.account_id = a.id AND p.status_id = s.id AND s.account_id = a.id
+  AND a.id = $1 AND s.id = $2
+  AND a.domain IS NOT NULL AND a.suspended_at IS NULL
+  AND a.featured_collection_url = $3::text
+  AND s.local IS NOT TRUE
+`
+
+type RemoveRemoteStatusPinParams struct {
+	AccountID     int64  `db:"account_id" json:"account_id"`
+	StatusID      int64  `db:"status_id" json:"status_id"`
+	CollectionUri string `db:"collection_uri" json:"collection_uri"`
+}
+
+func (q *Queries) RemoveRemoteStatusPin(ctx context.Context, arg RemoveRemoteStatusPinParams) error {
+	_, err := q.db.Exec(ctx, removeRemoteStatusPin, arg.AccountID, arg.StatusID, arg.CollectionUri)
+	return err
 }
 
 const unpinStatus = `-- name: UnpinStatus :exec

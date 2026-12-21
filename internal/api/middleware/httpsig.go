@@ -28,6 +28,8 @@ type SignedActivity struct {
 	BodyDigest [sha256.Size]byte
 	// ValidUntil is the last instant at which the signature still verifies.
 	ValidUntil time.Time
+	// featuredReplayKey identifies an Add or Remove across the instance's inboxes.
+	featuredReplayKey string
 }
 
 // SignedActivityFromContext returns the SignedActivity stored by
@@ -107,11 +109,13 @@ func VerifyHTTPSignature(fetcher activitypub.ActorFetcher) func(http.Handler) ht
 				return
 			}
 
+			digest := sha256.Sum256(body)
 			ctx := context.WithValue(r.Context(), ContextKeySignedActivity, SignedActivity{
-				ActorURI:   actorURI,
-				Body:       body,
-				BodyDigest: sha256.Sum256(body),
-				ValidUntil: sig.ValidUntil(),
+				ActorURI:          actorURI,
+				Body:              body,
+				BodyDigest:        digest,
+				ValidUntil:        sig.ValidUntil(),
+				featuredReplayKey: featuredChangeReplayKey(raw, sig.SignedAt(), digest),
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
