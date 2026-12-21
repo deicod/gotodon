@@ -68,10 +68,10 @@ func (s *MoveService) HandleMove(ctx context.Context, activity *activitypub.Acti
 	}
 	sourceURI := extractActorURI(activity.Actor)
 	targetURI := extractObjectURI(activity.Target)
-	sourceHost, targetHost := moveURIHost(sourceURI), moveURIHost(targetURI)
+	sourceHost, targetHost := httpURIHost(sourceURI), httpURIHost(targetURI)
 	if sourceHost == "" || targetHost == "" || sourceURI == targetURI ||
 		sourceURI != extractObjectURI(activity.ActivityObject) ||
-		!strings.EqualFold(sourceHost, moveURIHost(activity.ID)) {
+		!strings.EqualFold(sourceHost, httpURIHost(activity.ID)) {
 		return moveError(http.StatusBadRequest, "Invalid Move actor, object, target or id")
 	}
 	if strings.EqualFold(sourceHost, s.localDomain) {
@@ -238,7 +238,7 @@ func (s *MoveService) moveAccount(ctx context.Context, uri string, local bool, a
 	if username == "" {
 		username = actorUsername(nil, uri)
 	}
-	domain := moveURIHost(uri)
+	domain := httpURIHost(uri)
 	if username == "" || len([]rune(username+"@"+domain)) > 255 || len([]rune(uri)) > 255 {
 		return db.Account{}, moveError(http.StatusBadRequest, "Invalid Move actor address")
 	}
@@ -262,7 +262,7 @@ func (s *MoveService) fetchMoveActor(ctx context.Context, uri string) (actorPayl
 	}
 	actor := actorPayloadFromMap(document)
 	if actor.ID != uri || !isActorType(actor.Type) || actor.PublicKey == "" ||
-		moveURIHost(actor.Inbox) == "" || len([]rune(actor.Inbox)) > 2048 ||
+		httpURIHost(actor.Inbox) == "" || len([]rune(actor.Inbox)) > 2048 ||
 		document["suspended"] == true || document["memorial"] == true {
 		return actorPayload{}, nil, moveError(http.StatusForbidden, "Move actor is unavailable")
 	}
@@ -276,7 +276,7 @@ func moveAliasContains(aliases any, uri string) bool {
 	return extractObjectURI(aliases) == uri
 }
 
-func moveURIHost(raw string) string {
+func httpURIHost(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "https" && u.Scheme != "http") {
 		return ""

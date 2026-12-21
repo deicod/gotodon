@@ -15,6 +15,15 @@ import (
 // remote servers.
 const MaxDocumentBytes = 1 << 20
 
+// DocumentStatusError reports the HTTP status of an unsuccessful document fetch.
+type DocumentStatusError struct {
+	StatusCode int
+}
+
+func (e *DocumentStatusError) Error() string {
+	return fmt.Sprintf("returned status %d", e.StatusCode)
+}
+
 // FetchDocument GETs the ActivityStreams document at uri with client and
 // decodes it into v. It fails for responses other than 200, for media types
 // other than application/activity+json and application/ld+json, and for
@@ -34,7 +43,7 @@ func FetchDocument(ctx context.Context, client *http.Client, uri string, v any) 
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("returned status %d", resp.StatusCode)
+		return &DocumentStatusError{StatusCode: resp.StatusCode}
 	}
 	contentType := resp.Header.Get("Content-Type")
 	if mediaType := parseMediaType(contentType); mediaType != ActivityPubContentType && mediaType != "application/ld+json" {

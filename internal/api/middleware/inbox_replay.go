@@ -8,10 +8,12 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/deicod/gotodon/internal/web"
+	"github.com/deicod/gotodon/pkg/activitypub"
 )
 
 // Inbox replay protection.
@@ -20,9 +22,8 @@ import (
 // captured request can be replayed until then. RejectInboxReplays processes
 // each signed request at most once: a request is identified by its verified
 // actor, its path and its body digest, all of which the signature binds, and
-// is remembered until its signature stops verifying. A legitimate redelivery
-// signs again and so verifies independently, but carries the same body and
-// therefore the same identity:
+// is remembered until its signature stops verifying. Featured changes use
+// their activity ID or their signed timestamp to distinguish new changes:
 //   - a delivery that was processed (a 2xx response) is answered with
 //     202 Accepted and not processed again;
 //   - a delivery whose processing failed is forgotten, so a retry is processed;
@@ -203,16 +204,40 @@ func holdReplayClaim(ctx context.Context, store InboxReplayStore, key, token str
 	}
 }
 
-// inboxReplayKey identifies a signed request by what its signature binds: the
-// signer's actor, the request path and the body.
 func inboxReplayKey(activity SignedActivity, path string) string {
 	h := sha256.New()
 	h.Write([]byte(activity.ActorURI))
 	h.Write([]byte{0})
+	if activity.featuredReplayKey != "" {
+		h.Write([]byte(activity.featuredReplayKey))
+		return hex.EncodeToString(h.Sum(nil))
+	}
 	h.Write([]byte(path))
 	h.Write([]byte{0})
 	h.Write(activity.BodyDigest[:])
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func featuredChangeReplayKey(raw map[string]any, signedAt time.Time, digest [sha256.Size]byte) string {
+	kind, _ := raw["type"].(string)
+	if types, ok := raw["type"].([]any); ok {
+		for _, value := range types {
+			candidate, _ := value.(string)
+			if candidate != "" && !strings.EqualFold(candidate, "Activity") {
+				kind = candidate
+				break
+			}
+		}
+	}
+	if kind != activitypub.TypeAdd && kind != activitypub.TypeRemove {
+		return ""
+	}
+	if id, _ := raw["id"].(string); id != "" {
+		return "featured-id\x00" + id
+	}
+	// Mastodon sends Add and Remove without IDs. Its second Add for a post
+	// can have the same body as the first Add, even after an intervening Remove.
+	return "featured-time\x00" + strconv.FormatInt(signedAt.Unix(), 10) + "\x00" + string(digest[:])
 }
 
 func writeRetryLater(w http.ResponseWriter, message string) {

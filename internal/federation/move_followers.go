@@ -125,7 +125,7 @@ func (w *MoveFollowerWorker) processJob(ctx context.Context, q *db.Queries, logg
 	}
 
 	localActor, _, keyErr := ensureLocalActor(w.localDomain, follower)
-	if target.Domain.Valid && (keyErr != nil || moveURIHost(target.InboxUrl) == "") {
+	if target.Domain.Valid && (keyErr != nil || httpURIHost(target.InboxUrl) == "") {
 		return cancel()
 	}
 
@@ -247,7 +247,7 @@ func (w *MoveFollowerWorker) finishRefollow(ctx context.Context, q *db.Queries, 
 
 func actorMoveInbox(account db.Account) string {
 	for _, inbox := range []string{account.InboxUrl, account.SharedInboxUrl} {
-		if moveURIHost(inbox) != "" {
+		if httpURIHost(inbox) != "" {
 			return inbox
 		}
 	}

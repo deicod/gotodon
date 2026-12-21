@@ -70,7 +70,11 @@ replayed `Update` without `updated` would record another edit.
 `RejectInboxReplays` identifies a signed request by three values, all bound by the
 signature: the verified actor, the request path, and the SHA-256 of the body. A
 legitimate redelivery is signed again, but it carries the same body to the same
-inbox, so it has the same identity. Each request is handled according to its state:
+inbox, so it has the same identity. Featured `Add` and `Remove` deliveries are
+deduplicated across inbox routes for the actor. They use the activity ID when
+present. Mastodon omits it, so those deliveries use the body digest and signed
+creation time, allowing a new delivery to pin the same post again after an
+unpin. Each request is handled according to its state:
 
 | State of the request | Response | Processed? |
 |---|---|---|

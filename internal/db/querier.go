@@ -20,6 +20,7 @@ type Querier interface {
 	AccountMoveFollowBlocked(ctx context.Context, arg AccountMoveFollowBlockedParams) (bool, error)
 	AddAccountToList(ctx context.Context, arg AddAccountToListParams) error
 	AddAnnouncementReaction(ctx context.Context, arg AddAnnouncementReactionParams) (AnnouncementReaction, error)
+	AddRemoteStatusPin(ctx context.Context, arg AddRemoteStatusPinParams) error
 	AddStatusTags(ctx context.Context, arg AddStatusTagsParams) error
 	AdminApproveAccount(ctx context.Context, accountID int64) error
 	AdminAssignReport(ctx context.Context, arg AdminAssignReportParams) error
@@ -442,6 +443,7 @@ type Querier interface {
 	// Account Notes queries (private notes about other users)
 	GetAccountNote(ctx context.Context, arg GetAccountNoteParams) (AccountNote, error)
 	GetAccountOutboxStatuses(ctx context.Context, arg GetAccountOutboxStatusesParams) ([]Status, error)
+	GetAccountPinnedStatuses(ctx context.Context, arg GetAccountPinnedStatusesParams) ([]Status, error)
 	GetAccountStats(ctx context.Context, accountID int64) (AccountStat, error)
 	GetAccountStatuses(ctx context.Context, arg GetAccountStatusesParams) ([]Status, error)
 	// Account Statuses Cleanup Policies
@@ -759,6 +761,7 @@ type Querier interface {
 	RemoveAccountFromList(ctx context.Context, arg RemoveAccountFromListParams) error
 	RemoveAnnouncementReaction(ctx context.Context, arg RemoveAnnouncementReactionParams) error
 	RemoveMentions(ctx context.Context, arg RemoveMentionsParams) error
+	RemoveRemoteStatusPin(ctx context.Context, arg RemoveRemoteStatusPinParams) error
 	RemoveStatusTags(ctx context.Context, arg RemoveStatusTagsParams) error
 	// Registration once stored https://example.com/users/<username> as the URI of
 	// every local account, whatever the instance's domain. This moves such

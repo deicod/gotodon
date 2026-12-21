@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -101,6 +102,40 @@ func (r *RemoteStatusFetcher) FetchStatus(ctx context.Context, uri string) (db.S
 		return db.Status{}, err
 	}
 	return r.ingestStatusPayload(ctx, payload, uri)
+}
+
+// fetchFeaturedStatus resolves an unknown status referenced by a signed Add.
+// Check the object's identity and author before the shared ingestion path writes it.
+func (r *RemoteStatusFetcher) fetchFeaturedStatus(ctx context.Context, actorURI, uri string, object any) (db.Status, error) {
+	payload := object
+	embedded, _ := parseCreateNote(object)
+	if !isFeaturedNote(embedded, actorURI, uri) {
+		var err error
+		payload, err = r.objectFetcher.FetchObject(ctx, uri)
+		if err != nil {
+			var statusErr *activitypub.DocumentStatusError
+			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
+				return db.Status{}, nil
+			}
+			return db.Status{}, err
+		}
+	}
+	noteValue, actor, to, cc := r.extractActivityFields(payload)
+	note, err := parseCreateNote(noteValue)
+	if err != nil || (actor != "" && actor != actorURI) || !isFeaturedNote(note, actorURI, uri) {
+		return db.Status{}, nil
+	}
+	// This fetch has no recipient credentials. Only ingest posts whose own
+	// addressing, or that of their fetched Create, makes them public.
+	if !containsRecipient(mergeRecipients(note.To, note.Cc, to, cc), activitypub.PublicAudience) {
+		return db.Status{}, nil
+	}
+	return r.ingestStatusPayload(ctx, payload, uri)
+}
+
+func isFeaturedNote(note *notePayload, actorURI, uri string) bool {
+	return note != nil && strings.EqualFold(note.Type, activitypub.TypeNote) &&
+		note.ID == uri && extractAttributedActor(note.AttributedTo) == actorURI
 }
 
 // FetchThread fetches missing ancestors and replies for a remote status.

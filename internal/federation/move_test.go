@@ -527,17 +527,27 @@ func (e moveTestEnqueuer) Enqueue(actor db.Account, inbox string, activity *acti
 }
 
 type moveFixture struct {
-	t       *testing.T
-	ctx     context.Context
-	pool    *pgxpool.Pool
-	queries *db.Queries
+	*federationFixture
 	service *MoveService
 }
 
 func newMoveFixture(t *testing.T) *moveFixture {
 	t.Helper()
+	f := newFederationFixture(t, "move")
+	return &moveFixture{federationFixture: f, service: NewMoveService(f.pool, moveLocalDomain)}
+}
+
+type federationFixture struct {
+	t       *testing.T
+	ctx     context.Context
+	pool    *pgxpool.Pool
+	queries *db.Queries
+}
+
+func newFederationFixture(t *testing.T, namePrefix string) *federationFixture {
+	t.Helper()
 	if testing.Short() {
-		testenv.SkipService(t, "account Move tests require PostgreSQL")
+		testenv.SkipService(t, "federation test requires PostgreSQL")
 	}
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -555,7 +565,7 @@ func newMoveFixture(t *testing.T) *moveFixture {
 		}
 	}
 	if dsn == "" {
-		testenv.SkipService(t, "set DATABASE_URL or DB_* for the account Move tests")
+		testenv.SkipService(t, "set DATABASE_URL or DB_* for the federation test")
 	}
 
 	ctx := t.Context()
@@ -563,7 +573,7 @@ func newMoveFixture(t *testing.T) *moveFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("gotodon_move_%d", time.Now().UnixNano())
+	name := fmt.Sprintf("gotodon_%s_%d", namePrefix, time.Now().UnixNano())
 	t.Cleanup(func() {
 		_, _ = admin.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
 		_ = admin.Close(context.Background())
@@ -592,7 +602,7 @@ func newMoveFixture(t *testing.T) *moveFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &moveFixture{t: t, ctx: ctx, pool: pool, queries: db.New(pool), service: NewMoveService(pool, moveLocalDomain)}
+	return &federationFixture{t: t, ctx: ctx, pool: pool, queries: db.New(pool)}
 }
 
 func (f *moveFixture) account(username, domain, pem string) int64 {
@@ -614,7 +624,7 @@ func (f *moveFixture) follow(follower, target int64) int64 {
 		VALUES ($1, $2, false, true, ARRAY['de']) RETURNING id`, follower, target)
 }
 
-func (f *moveFixture) insert(sql string, args ...any) int64 {
+func (f *federationFixture) insert(sql string, args ...any) int64 {
 	f.t.Helper()
 	var id int64
 	if err := f.pool.QueryRow(f.ctx, sql, args...).Scan(&id); err != nil {
@@ -623,14 +633,14 @@ func (f *moveFixture) insert(sql string, args ...any) int64 {
 	return id
 }
 
-func (f *moveFixture) exec(sql string, args ...any) {
+func (f *federationFixture) exec(sql string, args ...any) {
 	f.t.Helper()
 	if _, err := f.pool.Exec(f.ctx, sql, args...); err != nil {
 		f.t.Fatalf("exec %q: %v", sql, err)
 	}
 }
 
-func (f *moveFixture) assertCount(sql string, want int64, args ...any) {
+func (f *federationFixture) assertCount(sql string, want int64, args ...any) {
 	f.t.Helper()
 	if got := f.insert(sql, args...); got != want {
 		f.t.Fatalf("%s = %d, want %d", sql, got, want)
