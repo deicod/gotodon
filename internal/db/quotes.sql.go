@@ -60,7 +60,7 @@ func (q *Queries) AcceptInboundQuote(ctx context.Context, arg AcceptInboundQuote
 }
 
 const countQuotesByQuotedStatus = `-- name: CountQuotesByQuotedStatus :one
-SELECT COUNT(*) FROM quotes WHERE quoted_status_id = $1 AND state = 0
+SELECT COUNT(*) FROM quotes WHERE quoted_status_id = $1 AND state IN (0, 1)
 `
 
 func (q *Queries) CountQuotesByQuotedStatus(ctx context.Context, quotedStatusID pgtype.Int8) (int64, error) {
@@ -270,20 +270,111 @@ func (q *Queries) GetQuoteByStatusID(ctx context.Context, statusID int64) (Quote
 }
 
 const getQuotesByQuotedStatusID = `-- name: GetQuotesByQuotedStatusID :many
-SELECT id, account_id, status_id, quoted_status_id, quoted_account_id, state, approval_uri, activity_uri, created_at, updated_at, legacy FROM quotes 
-WHERE quoted_status_id = $1 AND state = 0
-ORDER BY id DESC
-LIMIT $2 OFFSET $3
+SELECT q.id, q.account_id, q.status_id, q.quoted_status_id, q.quoted_account_id, q.state, q.approval_uri, q.activity_uri, q.created_at, q.updated_at, q.legacy, s.id, s.uri, s.text, s.created_at, s.updated_at, s.in_reply_to_id, s.reblog_of_id, s.url, s.sensitive, s.visibility, s.spoiler_text, s.reply, s.language, s.conversation_id, s.local, s.account_id, s.application_id, s.in_reply_to_account_id, s.poll_id, s.deleted_at, s.edited_at, s.trendable, s.ordered_media_attachment_ids, s.fetched_replies_at, s.quote_approval_policy FROM quotes q
+JOIN statuses s ON s.id = q.status_id
+JOIN accounts a ON a.id = s.account_id
+LEFT JOIN accounts viewer ON viewer.id = $1 AND viewer.suspended_at IS NULL
+WHERE q.quoted_status_id = $2 AND q.state IN (0, 1)
+  AND s.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND (viewer.id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM blocks b WHERE b.account_id = a.id AND b.target_account_id = viewer.id
+  ))
+  AND (viewer.domain IS NULL OR NOT EXISTS (
+    SELECT 1 FROM account_domain_blocks b WHERE b.account_id = a.id AND b.domain = viewer.domain
+  ))
+  AND (
+    s.visibility IN (0, 1) OR s.account_id = viewer.id OR
+    (s.visibility = 2 AND EXISTS (
+      SELECT 1 FROM follows f WHERE f.account_id = viewer.id AND f.target_account_id = a.id
+    )) OR
+    (s.visibility IN (2, 3, 4) AND EXISTS (
+      SELECT 1 FROM mentions m WHERE m.status_id = s.id AND m.account_id = viewer.id
+    ))
+  )
+ORDER BY q.id DESC
+LIMIT $4 OFFSET $3
 `
 
 type GetQuotesByQuotedStatusIDParams struct {
+	ViewerID       pgtype.Int8 `db:"viewer_id" json:"viewer_id"`
 	QuotedStatusID pgtype.Int8 `db:"quoted_status_id" json:"quoted_status_id"`
-	Limit          int32       `db:"limit" json:"limit"`
 	Offset         int32       `db:"offset" json:"offset"`
+	Limit          int32       `db:"limit" json:"limit"`
 }
 
-func (q *Queries) GetQuotesByQuotedStatusID(ctx context.Context, arg GetQuotesByQuotedStatusIDParams) ([]Quote, error) {
-	rows, err := q.db.Query(ctx, getQuotesByQuotedStatusID, arg.QuotedStatusID, arg.Limit, arg.Offset)
+type GetQuotesByQuotedStatusIDRow struct {
+	Quote  Quote  `db:"quote" json:"quote"`
+	Status Status `db:"status" json:"status"`
+}
+
+func (q *Queries) GetQuotesByQuotedStatusID(ctx context.Context, arg GetQuotesByQuotedStatusIDParams) ([]GetQuotesByQuotedStatusIDRow, error) {
+	rows, err := q.db.Query(ctx, getQuotesByQuotedStatusID,
+		arg.ViewerID,
+		arg.QuotedStatusID,
+		arg.Offset,
+		arg.Limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GetQuotesByQuotedStatusIDRow{}
+	for rows.Next() {
+		var i GetQuotesByQuotedStatusIDRow
+		if err := rows.Scan(
+			&i.Quote.ID,
+			&i.Quote.AccountID,
+			&i.Quote.StatusID,
+			&i.Quote.QuotedStatusID,
+			&i.Quote.QuotedAccountID,
+			&i.Quote.State,
+			&i.Quote.ApprovalUri,
+			&i.Quote.ActivityUri,
+			&i.Quote.CreatedAt,
+			&i.Quote.UpdatedAt,
+			&i.Quote.Legacy,
+			&i.Status.ID,
+			&i.Status.Uri,
+			&i.Status.Text,
+			&i.Status.CreatedAt,
+			&i.Status.UpdatedAt,
+			&i.Status.InReplyToID,
+			&i.Status.ReblogOfID,
+			&i.Status.Url,
+			&i.Status.Sensitive,
+			&i.Status.Visibility,
+			&i.Status.SpoilerText,
+			&i.Status.Reply,
+			&i.Status.Language,
+			&i.Status.ConversationID,
+			&i.Status.Local,
+			&i.Status.AccountID,
+			&i.Status.ApplicationID,
+			&i.Status.InReplyToAccountID,
+			&i.Status.PollID,
+			&i.Status.DeletedAt,
+			&i.Status.EditedAt,
+			&i.Status.Trendable,
+			&i.Status.OrderedMediaAttachmentIds,
+			&i.Status.FetchedRepliesAt,
+			&i.Status.QuoteApprovalPolicy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getQuotesByStatusIDs = `-- name: GetQuotesByStatusIDs :many
+SELECT id, account_id, status_id, quoted_status_id, quoted_account_id, state, approval_uri, activity_uri, created_at, updated_at, legacy FROM quotes WHERE status_id = ANY($1::bigint[]) AND state IN (0, 1)
+`
+
+func (q *Queries) GetQuotesByStatusIDs(ctx context.Context, statusIds []int64) ([]Quote, error) {
+	rows, err := q.db.Query(ctx, getQuotesByStatusIDs, statusIds)
 	if err != nil {
 		return nil, err
 	}
@@ -314,31 +405,69 @@ func (q *Queries) GetQuotesByQuotedStatusID(ctx context.Context, arg GetQuotesBy
 	return items, nil
 }
 
-const getQuotesByStatusIDs = `-- name: GetQuotesByStatusIDs :many
-SELECT id, account_id, status_id, quoted_status_id, quoted_account_id, state, approval_uri, activity_uri, created_at, updated_at, legacy FROM quotes WHERE status_id = ANY($1::bigint[]) AND state = 0
+const getVisibleQuoteStatuses = `-- name: GetVisibleQuoteStatuses :many
+SELECT s.id, s.uri, s.text, s.created_at, s.updated_at, s.in_reply_to_id, s.reblog_of_id, s.url, s.sensitive, s.visibility, s.spoiler_text, s.reply, s.language, s.conversation_id, s.local, s.account_id, s.application_id, s.in_reply_to_account_id, s.poll_id, s.deleted_at, s.edited_at, s.trendable, s.ordered_media_attachment_ids, s.fetched_replies_at, s.quote_approval_policy FROM statuses s
+JOIN accounts a ON a.id = s.account_id
+LEFT JOIN accounts viewer ON viewer.id = $1 AND viewer.suspended_at IS NULL
+WHERE s.id = ANY($2::bigint[])
+  AND s.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND (viewer.id IS NULL OR NOT EXISTS (
+    SELECT 1 FROM blocks b WHERE b.account_id = a.id AND b.target_account_id = viewer.id
+  ))
+  AND (viewer.domain IS NULL OR NOT EXISTS (
+    SELECT 1 FROM account_domain_blocks b WHERE b.account_id = a.id AND b.domain = viewer.domain
+  ))
+  AND (
+    s.visibility IN (0, 1) OR s.account_id = viewer.id OR
+    (s.visibility = 2 AND EXISTS (
+      SELECT 1 FROM follows f WHERE f.account_id = viewer.id AND f.target_account_id = a.id
+    )) OR
+    (s.visibility IN (2, 3, 4) AND EXISTS (
+      SELECT 1 FROM mentions m WHERE m.status_id = s.id AND m.account_id = viewer.id
+    ))
+  )
 `
 
-func (q *Queries) GetQuotesByStatusIDs(ctx context.Context, statusIds []int64) ([]Quote, error) {
-	rows, err := q.db.Query(ctx, getQuotesByStatusIDs, statusIds)
+type GetVisibleQuoteStatusesParams struct {
+	ViewerID  pgtype.Int8 `db:"viewer_id" json:"viewer_id"`
+	StatusIds []int64     `db:"status_ids" json:"status_ids"`
+}
+
+func (q *Queries) GetVisibleQuoteStatuses(ctx context.Context, arg GetVisibleQuoteStatusesParams) ([]Status, error) {
+	rows, err := q.db.Query(ctx, getVisibleQuoteStatuses, arg.ViewerID, arg.StatusIds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Quote{}
+	items := []Status{}
 	for rows.Next() {
-		var i Quote
+		var i Status
 		if err := rows.Scan(
 			&i.ID,
-			&i.AccountID,
-			&i.StatusID,
-			&i.QuotedStatusID,
-			&i.QuotedAccountID,
-			&i.State,
-			&i.ApprovalUri,
-			&i.ActivityUri,
+			&i.Uri,
+			&i.Text,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-			&i.Legacy,
+			&i.InReplyToID,
+			&i.ReblogOfID,
+			&i.Url,
+			&i.Sensitive,
+			&i.Visibility,
+			&i.SpoilerText,
+			&i.Reply,
+			&i.Language,
+			&i.ConversationID,
+			&i.Local,
+			&i.AccountID,
+			&i.ApplicationID,
+			&i.InReplyToAccountID,
+			&i.PollID,
+			&i.DeletedAt,
+			&i.EditedAt,
+			&i.Trendable,
+			&i.OrderedMediaAttachmentIds,
+			&i.FetchedRepliesAt,
+			&i.QuoteApprovalPolicy,
 		); err != nil {
 			return nil, err
 		}

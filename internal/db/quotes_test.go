@@ -59,3 +59,42 @@ func TestAcceptInboundQuoteRequiresMatchingPendingQuote(t *testing.T) {
 		t.Fatalf("revoked quote: %v", err)
 	}
 }
+
+func TestQuoteReadersIncludePendingAndAccepted(t *testing.T) {
+	conn := openMigratedDB(t)
+	ctx := t.Context()
+	q := New(conn)
+	statements := []string{
+		`INSERT INTO accounts (id, username, uri)
+			VALUES (101, 'alice', 'https://local.example/users/alice')`,
+		`INSERT INTO statuses (id, account_id, visibility, text) VALUES
+			(201, 101, 0, 'Target'), (202, 101, 0, 'Pending'),
+			(203, 101, 0, 'Accepted'), (204, 101, 0, 'Rejected'),
+			(205, 101, 0, 'Revoked'), (206, 101, 0, 'Deleted')`,
+		`INSERT INTO quotes (id, account_id, status_id, quoted_status_id, quoted_account_id, state) VALUES
+			(302, 101, 202, 201, 101, 0), (303, 101, 203, 201, 101, 1),
+			(304, 101, 204, 201, 101, 2), (305, 101, 205, 201, 101, 3),
+			(306, 101, 206, 201, 101, 4)`,
+	}
+	for _, statement := range statements {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := pgtype.Int8{Int64: 201, Valid: true}
+	quotes, err := q.GetQuotesByQuotedStatusID(ctx, GetQuotesByQuotedStatusIDParams{
+		QuotedStatusID: target,
+		Limit:          10,
+	})
+	if err != nil || len(quotes) != 2 || quotes[0].Quote.State != 1 || quotes[1].Quote.State != 0 ||
+		quotes[0].Status.ID != 203 || quotes[1].Status.ID != 202 {
+		t.Fatalf("list quotes = %+v, %v", quotes, err)
+	}
+	statusQuotes, err := q.GetQuotesByStatusIDs(ctx, []int64{202, 203, 204, 205, 206})
+	if err != nil || len(statusQuotes) != 2 || statusQuotes[0].State+statusQuotes[1].State != 1 {
+		t.Fatalf("status quotes = %+v, %v", statusQuotes, err)
+	}
+	if count, err := q.CountQuotesByQuotedStatus(ctx, target); err != nil || count != 2 {
+		t.Fatalf("quote count = %d, %v", count, err)
+	}
+}

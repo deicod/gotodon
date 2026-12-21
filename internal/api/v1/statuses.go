@@ -3339,39 +3339,36 @@ func (h *StatusesHandler) Quotes(w http.ResponseWriter, r *http.Request) {
 	limit := parseLimit(web.QueryParam(r, "limit"), 40, 40)
 	ctx := r.Context()
 
-	if h.useDB() {
-		// Verify status exists
-		_, err := h.queries.GetStatusByID(ctx, id)
-		if err != nil {
-			web.JSONError(w, http.StatusNotFound, "Record not found")
-			return
-		}
-
-		// Get quotes for this status
-		quotes, err := h.queries.GetQuotesByQuotedStatusID(ctx, db.GetQuotesByQuotedStatusIDParams{
-			QuotedStatusID: pgtype.Int8{Int64: id, Valid: true},
-			Limit:          int32(limit),
-			Offset:         0,
-		})
-		if err != nil {
-			web.JSON(w, http.StatusOK, []Status{})
-			return
-		}
-
-		// Get statuses that quote this one
-		statuses := make([]Status, 0, len(quotes))
-		for _, q := range quotes {
-			dbStatus, err := h.queries.GetStatusByID(ctx, q.StatusID)
-			if err == nil {
-				statuses = append(statuses, SerializeStatus(ctx, h.queries, h.cfg, dbStatus))
-			}
-		}
-
-		web.JSON(w, http.StatusOK, statuses)
+	if !h.useDB() {
+		web.JSONError(w, http.StatusInternalServerError, "Status data unavailable")
+		return
+	}
+	viewerID, hasViewer := middleware.GetAccountID(ctx)
+	viewer := pgtype.Int8{Int64: viewerID, Valid: hasViewer}
+	target, err := h.queries.GetVisibleQuoteStatuses(ctx, db.GetVisibleQuoteStatusesParams{
+		ViewerID:  viewer,
+		StatusIds: []int64{id},
+	})
+	if err != nil || len(target) == 0 {
+		web.JSONError(w, http.StatusNotFound, "Record not found")
 		return
 	}
 
-	web.JSONError(w, http.StatusInternalServerError, "Status data unavailable")
+	quotes, err := h.queries.GetQuotesByQuotedStatusID(ctx, db.GetQuotesByQuotedStatusIDParams{
+		QuotedStatusID: pgtype.Int8{Int64: id, Valid: true},
+		ViewerID:       viewer,
+		Limit:          int32(limit),
+	})
+	if err != nil || len(quotes) == 0 {
+		web.JSON(w, http.StatusOK, []Status{})
+		return
+	}
+
+	statuses := make([]db.Status, 0, len(quotes))
+	for _, quote := range quotes {
+		statuses = append(statuses, quote.Status)
+	}
+	web.JSON(w, http.StatusOK, SerializeStatuses(ctx, h.queries, h.cfg, statuses))
 }
 
 // RevokeQuote handles POST /api/v1/statuses/:id/quotes/:quote_id/revoke

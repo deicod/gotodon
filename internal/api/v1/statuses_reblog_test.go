@@ -85,6 +85,10 @@ func (s *statusSerializerStub) GetStatusesByIDs(ctx context.Context, ids []int64
 	return statuses, nil
 }
 
+func (s *statusSerializerStub) GetVisibleQuoteStatuses(ctx context.Context, arg db.GetVisibleQuoteStatusesParams) ([]db.Status, error) {
+	return s.GetStatusesByIDs(ctx, arg.StatusIds)
+}
+
 func (s *statusSerializerStub) ListAccountStatsByAccountIDs(ctx context.Context, accountIds []int64) ([]db.AccountStat, error) {
 	return nil, nil
 }

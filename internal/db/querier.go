@@ -560,7 +560,7 @@ type Querier interface {
 	GetQuote(ctx context.Context, id int64) (Quote, error)
 	GetQuoteByActivityURI(ctx context.Context, activityUri pgtype.Text) (Quote, error)
 	GetQuoteByStatusID(ctx context.Context, statusID int64) (Quote, error)
-	GetQuotesByQuotedStatusID(ctx context.Context, arg GetQuotesByQuotedStatusIDParams) ([]Quote, error)
+	GetQuotesByQuotedStatusID(ctx context.Context, arg GetQuotesByQuotedStatusIDParams) ([]GetQuotesByQuotedStatusIDRow, error)
 	GetQuotesByStatusIDs(ctx context.Context, statusIds []int64) ([]Quote, error)
 	GetReblogByAccountAndOriginal(ctx context.Context, arg GetReblogByAccountAndOriginalParams) (Status, error)
 	GetRebloggers(ctx context.Context, arg GetRebloggersParams) ([]Account, error)
@@ -614,6 +614,7 @@ type Querier interface {
 	GetUserByID(ctx context.Context, id int64) (User, error)
 	GetUserByResetPasswordToken(ctx context.Context, resetPasswordToken pgtype.Text) (User, error)
 	GetUserRole(ctx context.Context, id int64) (UserRole, error)
+	GetVisibleQuoteStatuses(ctx context.Context, arg GetVisibleQuoteStatusesParams) ([]Status, error)
 	GetVotes(ctx context.Context, arg GetVotesParams) ([]PollVote, error)
 	// WebAuthn Credentials queries
 	GetWebAuthnCredential(ctx context.Context, id int64) (WebauthnCredential, error)
