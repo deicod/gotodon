@@ -654,7 +654,9 @@ func (c *SignedClient) Do(req *http.Request, body []byte) (*http.Response, error
 	}
 
 	// Set standard headers
-	req.Header.Set("Accept", ActivityPubContentType)
+	if req.Header.Get("Accept") == "" {
+		req.Header.Set("Accept", ActivityPubContentType)
+	}
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", ActivityPubContentType)
 	}

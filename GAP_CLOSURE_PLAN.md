@@ -26,7 +26,7 @@ Supersedes: `PLAN.md` (last updated 2026-01-30; its subsystem ratings are stale)
 | OAuth | **High** | PKCE, token reuse, scope enforcement, revoke semantics, userinfo, AS metadata; refresh/password grants disabled to match Doorkeeper config. PLAN.md's "Low" rating is obsolete. |
 | Discovery / well-known | **High** | webfinger, host-meta (XML+JSON), nodeinfo, manifest, redirects, authorize_interaction, public web pages for accounts/statuses. |
 | ActivityPub serving | **High** | Outbox with paging, featured/tags collections, contexts, instance actor, followers sync endpoint, quote authorizations, `/ap/` aliases, replies/likes/shares. |
-| Federation (inbound) | **Medium** | 14/15 activity types handled. Missing: `QuoteRequest` (see G4). |
+| Federation (inbound) | **Medium** | All 15 tracked activity types are handled (see G4). |
 | Federation (outbound) | **Medium** | Status Create/Delete/Like/Announce/Undo/Update delivered via worker queue. Poll votes and reports do **not** federate (G4). No relays (G10). |
 | Streaming | **High** | SSE/WS, wildcard route, multistream, full event set incl. `status.update`, `filters_changed`, `announcement.*`, `conversation`. |
 | Search | **Done (by design)** | Postgres FTS (`websearch_to_tsquery`) instead of Elasticsearch. |
@@ -157,7 +157,7 @@ more, and self-service deletion doesn't exist.
 
 ### G4 · Federation completeness — P1
 
-Inbound: 14/15 activity types are handled. Outbound: several interactions never leave
+Inbound: 15/15 activity types are handled. Outbound: several interactions never leave
 the instance. References: `mastodon/app/lib/activitypub/activity/*.rb`,
 `app/services/activitypub/*`.
 
@@ -169,11 +169,13 @@ the instance. References: `mastodon/app/lib/activitypub/activity/*.rb`,
       with the original follow preferences before the old follow is removed.
 - [x] G4.3 Inbound `Add`/`Remove` → remote pinned statuses (featured collection
       membership; `status_pins` for remote accounts).
-- [ ] G4.4 Inbound `QuoteRequest` + outbound quote-approval flow (4.5 quotes):
-      auto-accept per quote policy, deliver `Accept`/`Reject` with quote authorization
-      stamp; revoke via `Delete` of authorization. Reference:
-      `app/lib/activitypub/activity/quote_request.rb`, `verify_quote_service.rb`,
-      `revoke_quote_service.rb`. (Serving `/quote_authorizations` already exists.)
+- [x] G4.4a Inbound `QuoteRequest` and signed `Accept`/`Reject` (4.5 quotes).
+      Verify the requester and the quoting Note, apply the quoted post's
+      policy, and return a dereferenceable authorization for accepted quotes.
+      Reference `app/lib/activitypub/activity/quote_request.rb` and
+      `verify_quote_service.rb`.
+- [ ] G4.4b Revoke a quote by delivering `Delete` of its authorization.
+      Reference `revoke_quote_service.rb`.
 - [ ] G4.5 Outbound poll votes: `POST /api/v1/polls/:id/votes` on a remote poll must
       deliver `Create{Note name=option}` to the poll origin (`vote_service.rb`).
       `NewPollsHandler` currently has no delivery dependency.

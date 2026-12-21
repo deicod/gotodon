@@ -31,7 +31,7 @@ func (h *FederationHandler) GetQuoteAuthorization(w http.ResponseWriter, r *http
 	}
 
 	account, err := h.loadAccountFromRequest(r.Context(), r)
-	if err != nil {
+	if err != nil || account.Domain.Valid {
 		web.JSONError(w, http.StatusNotFound, "Quote not found")
 		return
 	}
@@ -65,13 +65,13 @@ func (h *FederationHandler) GetQuoteAuthorization(w http.ResponseWriter, r *http
 		web.JSONError(w, http.StatusNotFound, "Quote not found")
 		return
 	}
-	if !statusDistributable(quotedStatus) {
+	if quotedStatus.AccountID != account.ID || quotedStatus.ReblogOfID.Valid || !statusDistributable(quotedStatus) {
 		web.JSONError(w, http.StatusNotFound, "Quote not found")
 		return
 	}
 
 	quoteStatus, err := h.store.GetStatusByID(r.Context(), quote.StatusID)
-	if err != nil {
+	if err != nil || quoteStatus.AccountID != quote.AccountID || quoteStatus.ReblogOfID.Valid {
 		web.JSONError(w, http.StatusNotFound, "Quote not found")
 		return
 	}
@@ -134,7 +134,7 @@ func quoteApprovalID(domain, username string, quote db.Quote) string {
 	if domain == "" || strings.TrimSpace(username) == "" {
 		return ""
 	}
-	return fmt.Sprintf("https://%s/users/%s/quote_authorizations/%d", domain, username, quote.ID)
+	return activitypub.QuoteAuthorizationURI(domain, username, quote.ID)
 }
 
 func validInt64(value pgtype.Int8) (int64, bool) {

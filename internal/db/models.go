@@ -584,6 +584,16 @@ type Identity struct {
 	UserID    pgtype.Int8        `db:"user_id" json:"user_id"`
 }
 
+type InboundQuoteRequest struct {
+	ID             int64       `db:"id" json:"id"`
+	ActivityUri    string      `db:"activity_uri" json:"activity_uri"`
+	RequesterID    int64       `db:"requester_id" json:"requester_id"`
+	TargetStatusID int64       `db:"target_status_id" json:"target_status_id"`
+	InstrumentUri  string      `db:"instrument_uri" json:"instrument_uri"`
+	QuoteID        pgtype.Int8 `db:"quote_id" json:"quote_id"`
+	ResponseQueued bool        `db:"response_queued" json:"response_queued"`
+}
+
 type Instance struct {
 	Domain        pgtype.Text `db:"domain" json:"domain"`
 	AccountsCount int64       `db:"accounts_count" json:"accounts_count"`

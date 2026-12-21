@@ -619,7 +619,7 @@ func (s *OutgoingService) buildStatusActivity(ctx context.Context, author db.Acc
 	to, cc := statusRecipients(s.localDomain, author, status.Visibility, mentions)
 
 	note := activitypub.Object{
-		Context:      activitypub.MastodonContextFull(),
+		Context:      activitypub.QuotePolicyContext(),
 		ID:           noteID,
 		Type:         activitypub.TypeNote,
 		Content:      formatContent(status.Text),
@@ -628,6 +628,8 @@ func (s *OutgoingService) buildStatusActivity(ctx context.Context, author db.Acc
 		To:           to,
 		Cc:           cc,
 		Sensitive:    status.Sensitive,
+		InteractionPolicy: activitypub.StatusQuotePolicy(status.QuoteApprovalPolicy, actor,
+			status.Visibility == outgoingVisibilityPublic || status.Visibility == outgoingVisibilityUnlisted),
 	}
 
 	if status.CreatedAt.Valid {
@@ -666,7 +668,7 @@ func (s *OutgoingService) buildStatusActivity(ctx context.Context, author db.Acc
 	}
 
 	activity := &activitypub.Activity{
-		Context:        activitypub.MastodonContextFull(),
+		Context:        note.Context,
 		Type:           activityType,
 		ID:             statusActivityID(noteID, activityType, published),
 		Actor:          actor,

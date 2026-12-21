@@ -17,6 +17,7 @@ import (
 // UpdateStore describes the persistence needed for incoming Update activities.
 type UpdateStore interface {
 	CreateStore
+	GetAcceptedQuoteTargetURI(ctx context.Context, arg db.GetAcceptedQuoteTargetURIParams) (pgtype.Text, error)
 	UpdateStatus(ctx context.Context, arg db.UpdateStatusParams) (db.Status, error)
 	CreateStatusEdit(ctx context.Context, arg db.CreateStatusEditParams) (db.StatusEdit, error)
 	ListMediaAttachmentsByStatus(ctx context.Context, statusID pgtype.Int8) ([]db.MediaAttachment, error)
@@ -160,7 +161,15 @@ func (s *UpdateService) handleUpdateNote(ctx context.Context, activity *activity
 
 	hasContentOrAttachments := contentProvided || attachmentsProvided
 	if hasContentOrAttachments && content == "" && len(attachments) == 0 {
-		return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Missing note content"}
+		targetURI, err := s.store.GetAcceptedQuoteTargetURI(ctx, db.GetAcceptedQuoteTargetURIParams{
+			StatusID: status.ID, AccountID: account.ID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if errors.Is(err, pgx.ErrNoRows) || (note.HasQuote && (targetURI.String == "" || quoteReference(note.Quote) != targetURI.String)) {
+			return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Missing note content"}
+		}
 	}
 
 	existingMedia, err := s.store.ListMediaAttachmentsByStatus(ctx, pgtype.Int8{Int64: status.ID, Valid: true})
@@ -589,6 +598,8 @@ func (s *UpdateService) syncMentions(ctx context.Context, authorID, statusID int
 
 type noteUpdate struct {
 	notePayload
+	Quote          any
+	HasQuote       bool
 	HasContent     bool
 	HasSummary     bool
 	HasSensitive   bool
@@ -675,6 +686,8 @@ func parseUpdateNote(value any) (*noteUpdate, error) {
 				Tags:         sliceValue(note["tag"]),
 				Attachments:  sliceValue(note["attachment"]),
 			},
+			Quote:          note["quote"],
+			HasQuote:       hasKey(note, "quote"),
 			HasContent:     hasKey(note, "content"),
 			HasSummary:     hasKey(note, "summary"),
 			HasSensitive:   hasKey(note, "sensitive"),

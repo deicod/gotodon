@@ -57,6 +57,32 @@ func TestFetchDocument(t *testing.T) {
 	}
 }
 
+func TestSignedClientFetchDocument(t *testing.T) {
+	keys := newTestKeys(t)
+	const uri = "https://remote.example.com/notes/42"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/notes/42" ||
+			r.Header.Get("Accept") != ActivityPubContentType+", "+ActivityPubLDContentType {
+			t.Errorf("unexpected request %s %s with Accept %q", r.Method, r.URL, r.Header.Get("Accept"))
+		}
+		if err := NewHTTPVerifier().VerifyRequest(r, nil, keys.publicPEM); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", ActivityPubLDContentType)
+		_ = json.NewEncoder(w).Encode(Object{ID: uri, Type: TypeNote})
+	}))
+	defer server.Close()
+	client := safehttptest.Client(t, map[string]*httptest.Server{"remote.example.com": server})
+	signed, err := NewSignedClientWithHTTPClient(testKeyID, EncodePrivateKey(keys.private), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var note Object
+	if err := signed.FetchDocument(t.Context(), uri, &note); err != nil || note.ID != uri {
+		t.Fatalf("FetchDocument() = %+v, %v", note, err)
+	}
+}
+
 func newWebFingerServer(t *testing.T, contentType string, hits *atomic.Int64) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

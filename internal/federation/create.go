@@ -45,7 +45,8 @@ type StatusFetcher interface {
 }
 
 type createOptions struct {
-	skipMentions bool
+	skipMentions        bool
+	verifiedQuoteAuthor *db.Account
 }
 
 // PushNotificationPublisher fans out Web Push deliveries for freshly created
@@ -130,17 +131,27 @@ func (s *CreateService) handleCreate(ctx context.Context, activity *activitypub.
 		return err
 	}
 
-	if s.fetcher == nil {
-		return &apihandler.InboxError{Status: httpStatusInternalError, Message: "Actor fetcher unavailable"}
-	}
-	actor, err := s.fetcher.FetchActor(ctx, actorURI)
-	if err != nil {
-		return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Actor not found"}
-	}
-
-	author, err := s.ensureActorAccount(ctx, actorURI, actor)
-	if err != nil {
-		return err
+	var actor *activitypub.Actor
+	var author db.Account
+	quoteImport := opts.verifiedQuoteAuthor != nil
+	if quoteImport {
+		author = *opts.verifiedQuoteAuthor
+		if author.Uri != actorURI {
+			return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Note actor mismatch"}
+		}
+		actor = &activitypub.Actor{Followers: author.FollowersUrl}
+	} else {
+		if s.fetcher == nil {
+			return &apihandler.InboxError{Status: httpStatusInternalError, Message: "Actor fetcher unavailable"}
+		}
+		actor, err = s.fetcher.FetchActor(ctx, actorURI)
+		if err != nil {
+			return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Actor not found"}
+		}
+		author, err = s.ensureActorAccount(ctx, actorURI, actor)
+		if err != nil {
+			return err
+		}
 	}
 	if author.SuspendedAt.Valid {
 		return &apihandler.InboxError{Status: httpStatusForbidden, Message: "Actor is suspended"}
@@ -155,7 +166,7 @@ func (s *CreateService) handleCreate(ctx context.Context, activity *activitypub.
 	}
 
 	attachments := extractAttachments(note.Attachments)
-	if content == "" && len(attachments) == 0 {
+	if content == "" && len(attachments) == 0 && !quoteImport {
 		return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Missing note content"}
 	}
 
@@ -206,7 +217,7 @@ func (s *CreateService) handleCreate(ctx context.Context, activity *activitypub.
 	if err != nil {
 		// The note is already known: a concurrent delivery stored it first,
 		// or it was deleted and its URI is kept to stop it from returning.
-		if isUniqueViolation(err) {
+		if !quoteImport && isUniqueViolation(err) {
 			return nil
 		}
 		return err
@@ -253,8 +264,13 @@ func (s *CreateService) handleCreate(ctx context.Context, activity *activitypub.
 	recipients := mergeRecipients(to, cc)
 	var activeMentions []db.Account
 	if !opts.skipMentions {
-		var err error
-		activeMentions, err = s.processMentions(ctx, author.ID, status.ID, recipients, note.Tags)
+		tags := note.Tags
+		if quoteImport {
+			// Only the Note's addresses grant access during a quote import.
+			// Tags may mention accounts outside that audience.
+			tags = nil
+		}
+		activeMentions, err = s.processMentions(ctx, author.ID, status.ID, recipients, tags, !quoteImport)
 		if err != nil {
 			return err
 		}
@@ -435,7 +451,7 @@ func (s *CreateService) saveTags(ctx context.Context, statusID int64, tags []str
 	return nil
 }
 
-func (s *CreateService) processMentions(ctx context.Context, authorID, statusID int64, recipients []string, tags []any) ([]db.Account, error) {
+func (s *CreateService) processMentions(ctx context.Context, authorID, statusID int64, recipients []string, tags []any, notify bool) ([]db.Account, error) {
 	mentionRefs := extractMentionRefs(tags)
 	mentionRefs = append(mentionRefs, extractRecipientMentions(recipients, s.localDomain)...)
 
@@ -500,6 +516,9 @@ func (s *CreateService) processMentions(ctx context.Context, authorID, statusID 
 		Column3:  mentionSilent,
 	}); err != nil {
 		return nil, err
+	}
+	if !notify {
+		return activeAccounts, nil
 	}
 
 	notifs, err := s.store.CreateNotifications(ctx, db.CreateNotificationsParams{

@@ -42,6 +42,7 @@ type statusSerializerQuerier interface {
 	ListConversationMutes(ctx context.Context, arg db.ListConversationMutesParams) ([]int64, error)
 	GetPreviewCardsByStatusIDs(ctx context.Context, statusIds []int64) ([]db.GetPreviewCardsByStatusIDsRow, error)
 	GetQuotesByStatusIDs(ctx context.Context, statusIds []int64) ([]db.Quote, error)
+	GetVisibleQuoteStatuses(ctx context.Context, arg db.GetVisibleQuoteStatusesParams) ([]db.Status, error)
 	GetStatusesByIDs(ctx context.Context, ids []int64) ([]db.Status, error)
 }
 
@@ -658,7 +659,10 @@ func serializeStatusesInternal(ctx context.Context, q statusSerializerQuerier, c
 			}
 
 			if len(quotedStatusIDs) > 0 {
-				if quotedDbStatuses, err := q.GetStatusesByIDs(ctx, quotedStatusIDs); err == nil {
+				if quotedDbStatuses, err := q.GetVisibleQuoteStatuses(ctx, db.GetVisibleQuoteStatusesParams{
+					StatusIds: quotedStatusIDs,
+					ViewerID:  pgtype.Int8{Int64: accountID, Valid: hasAccount},
+				}); err == nil {
 					serialized := serializeStatusesInternal(ctx, q, cfg, quotedDbStatuses, statusSerializeOptions{
 						includeReblogs: true,
 						includeQuotes:  false,
@@ -726,11 +730,10 @@ func serializeStatusesInternal(ctx context.Context, q statusSerializerQuerier, c
 		var quoteStatus *Status
 		var quoteIDStr *string
 		if qr, hasQuote := quotesMap[dbStatus.ID]; hasQuote && qr.QuotedStatusID.Valid {
-			idStr := strconv.FormatInt(qr.QuotedStatusID.Int64, 10)
-			quoteIDStr = &idStr
 			if quotedStatus, ok := quotedStatusesMap[qr.QuotedStatusID.Int64]; ok {
 				quoteCopy := quotedStatus
 				quoteStatus = &quoteCopy
+				quoteIDStr = &quoteCopy.ID
 			}
 		}
 

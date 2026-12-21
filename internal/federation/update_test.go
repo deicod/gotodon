@@ -22,6 +22,10 @@ func newUpdateStore() *updateStore {
 	return &updateStore{createStore: newCreateStore()}
 }
 
+func (s *updateStore) GetAcceptedQuoteTargetURI(ctx context.Context, arg db.GetAcceptedQuoteTargetURIParams) (pgtype.Text, error) {
+	return pgtype.Text{}, pgx.ErrNoRows
+}
+
 func (s *updateStore) UpdateStatus(ctx context.Context, arg db.UpdateStatusParams) (db.Status, error) {
 	status, ok := s.statusesByID[arg.ID]
 	if !ok {
