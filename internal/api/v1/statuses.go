@@ -28,6 +28,7 @@ import (
 	"github.com/deicod/gotodon/internal/streaming"
 	"github.com/deicod/gotodon/internal/translation"
 	"github.com/deicod/gotodon/internal/web"
+	"github.com/deicod/gotodon/pkg/activitypub"
 	"github.com/deicod/gotodon/pkg/oauth"
 )
 
@@ -66,13 +67,6 @@ const (
 	scheduledStatusMinOffset  = 5 * time.Minute
 	scheduledStatusDailyLimit = 25
 	scheduledStatusTotalLimit = 300
-)
-
-const (
-	quotePolicyFlagUnsupported int32 = 1 << 0
-	quotePolicyFlagPublic      int32 = 1 << 1
-	quotePolicyFlagFollowers   int32 = 1 << 2
-	quotePolicyFlagFollowing   int32 = 1 << 3
 )
 
 // StatusesHandler handles status-related endpoints
@@ -2205,9 +2199,9 @@ func decodeInteractionPolicyRequest(r *http.Request) (interactionPolicyRequest, 
 func quoteApprovalPolicyValue(name string) (int32, bool) {
 	switch name {
 	case "public":
-		return quotePolicyFlagPublic << 16, true
+		return activitypub.QuoteApprovalPublic, true
 	case "followers":
-		return quotePolicyFlagFollowers << 16, true
+		return activitypub.QuoteApprovalFollowers, true
 	case "nobody":
 		return 0, true
 	default:

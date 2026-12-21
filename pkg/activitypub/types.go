@@ -12,20 +12,21 @@ const (
 
 // Common activity types
 const (
-	TypeCreate   = "Create"
-	TypeUpdate   = "Update"
-	TypeDelete   = "Delete"
-	TypeFollow   = "Follow"
-	TypeAccept   = "Accept"
-	TypeReject   = "Reject"
-	TypeUndo     = "Undo"
-	TypeLike     = "Like"
-	TypeAnnounce = "Announce"
-	TypeBlock    = "Block"
-	TypeFlag     = "Flag"
-	TypeAdd      = "Add"
-	TypeRemove   = "Remove"
-	TypeMove     = "Move"
+	TypeCreate       = "Create"
+	TypeUpdate       = "Update"
+	TypeDelete       = "Delete"
+	TypeFollow       = "Follow"
+	TypeAccept       = "Accept"
+	TypeReject       = "Reject"
+	TypeUndo         = "Undo"
+	TypeLike         = "Like"
+	TypeAnnounce     = "Announce"
+	TypeBlock        = "Block"
+	TypeFlag         = "Flag"
+	TypeAdd          = "Add"
+	TypeRemove       = "Remove"
+	TypeMove         = "Move"
+	TypeQuoteRequest = "QuoteRequest"
 )
 
 // Actor types
@@ -53,29 +54,30 @@ const (
 
 // Object represents a base ActivityPub object
 type Object struct {
-	Context      any         `json:"@context,omitempty"`
-	ID           string      `json:"id,omitempty"`
-	Type         string      `json:"type"`
-	Name         string      `json:"name,omitempty"`
-	Content      string      `json:"content,omitempty"`
-	Summary      string      `json:"summary,omitempty"`
-	Published    string      `json:"published,omitempty"`
-	Updated      string      `json:"updated,omitempty"`
-	URL          any         `json:"url,omitempty"`
-	ContextURI   any         `json:"context,omitempty"`
-	AttributedTo any         `json:"attributedTo,omitempty"`
-	To           []string    `json:"to,omitempty"`
-	Cc           []string    `json:"cc,omitempty"`
-	Bto          []string    `json:"bto,omitempty"`
-	Bcc          []string    `json:"bcc,omitempty"`
-	InReplyTo    any         `json:"inReplyTo,omitempty"`
-	Conversation any         `json:"conversation,omitempty"`
-	Tag          []Tag       `json:"tag,omitempty"`
-	Attachment   []any       `json:"attachment,omitempty"`
-	Sensitive    bool        `json:"sensitive,omitempty"`
-	Replies      *Collection `json:"replies,omitempty"`
-	Likes        *Collection `json:"likes,omitempty"`
-	Shares       *Collection `json:"shares,omitempty"`
+	Context           any                `json:"@context,omitempty"`
+	ID                string             `json:"id,omitempty"`
+	Type              string             `json:"type"`
+	Name              string             `json:"name,omitempty"`
+	Content           string             `json:"content,omitempty"`
+	Summary           string             `json:"summary,omitempty"`
+	Published         string             `json:"published,omitempty"`
+	Updated           string             `json:"updated,omitempty"`
+	URL               any                `json:"url,omitempty"`
+	ContextURI        any                `json:"context,omitempty"`
+	AttributedTo      any                `json:"attributedTo,omitempty"`
+	To                []string           `json:"to,omitempty"`
+	Cc                []string           `json:"cc,omitempty"`
+	Bto               []string           `json:"bto,omitempty"`
+	Bcc               []string           `json:"bcc,omitempty"`
+	InReplyTo         any                `json:"inReplyTo,omitempty"`
+	Conversation      any                `json:"conversation,omitempty"`
+	Tag               []Tag              `json:"tag,omitempty"`
+	Attachment        []any              `json:"attachment,omitempty"`
+	Sensitive         bool               `json:"sensitive,omitempty"`
+	Replies           *Collection        `json:"replies,omitempty"`
+	Likes             *Collection        `json:"likes,omitempty"`
+	Shares            *Collection        `json:"shares,omitempty"`
+	InteractionPolicy *InteractionPolicy `json:"interactionPolicy,omitempty"`
 }
 
 // Activity represents an ActivityPub activity
@@ -91,6 +93,7 @@ type Activity struct {
 	Target         any      `json:"target,omitempty"`
 	Result         any      `json:"result,omitempty"`
 	Origin         any      `json:"origin,omitempty"`
+	Instrument     any      `json:"instrument,omitempty"`
 	// Content is the text a Flag carries as its report comment. It is any
 	// so that an activity whose content is not a string still parses.
 	Content any `json:"content,omitempty"`
@@ -223,9 +226,10 @@ func QuoteAuthorizationContext() []any {
 		SecurityContext,
 		map[string]any{
 			"gts":                "https://gotosocial.org/ns#",
+			"QuoteAuthorization": "https://w3id.org/fep/044f#QuoteAuthorization",
 			"quoteAuthorization": map[string]string{"@id": "https://w3id.org/fep/044f#quoteAuthorization", "@type": "@id"},
-			"interactingObject":  map[string]string{"@id": "gts:interactingObject"},
-			"interactionTarget":  map[string]string{"@id": "gts:interactionTarget"},
+			"interactingObject":  map[string]string{"@id": "gts:interactingObject", "@type": "@id"},
+			"interactionTarget":  map[string]string{"@id": "gts:interactionTarget", "@type": "@id"},
 		},
 	}
 }

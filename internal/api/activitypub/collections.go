@@ -960,7 +960,7 @@ func (c *statusContext) createActivity(author db.Account, status db.Status) (*ac
 
 	published := status.CreatedAt
 	activity := &activitypub.Activity{
-		Context:        activitypub.MastodonContextFull(),
+		Context:        note.Context,
 		Type:           activitypub.TypeCreate,
 		ID:             statusActivityID(noteID, activitypub.TypeCreate, published),
 		Actor:          actorURI,
@@ -989,15 +989,16 @@ func (c *statusContext) noteForStatus(author db.Account, status db.Status) (acti
 	to, cc := statusRecipients(c.localDomain, author, status.Visibility, mentions)
 
 	note := activitypub.Object{
-		Context:      activitypub.MastodonContextFull(),
-		ID:           noteID,
-		Type:         activitypub.TypeNote,
-		Content:      formatContent(status.Text),
-		Summary:      status.SpoilerText,
-		AttributedTo: actorURI,
-		To:           to,
-		Cc:           cc,
-		Sensitive:    status.Sensitive,
+		Context:           activitypub.QuotePolicyContext(),
+		ID:                noteID,
+		Type:              activitypub.TypeNote,
+		Content:           formatContent(status.Text),
+		Summary:           status.SpoilerText,
+		AttributedTo:      actorURI,
+		To:                to,
+		Cc:                cc,
+		Sensitive:         status.Sensitive,
+		InteractionPolicy: activitypub.StatusQuotePolicy(status.QuoteApprovalPolicy, actorURI, statusDistributable(status)),
 	}
 
 	if status.CreatedAt.Valid {

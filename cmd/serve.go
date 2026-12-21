@@ -561,6 +561,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	flagService := federation.NewFlagService(queries, cfg.FederationDomain(), federationHandler.ActorFetcher())
 	moveService := federation.NewMoveService(pool, cfg.FederationDomain())
 	featuredService := federation.NewFeaturedService(queries, cfg.FederationDomain(), remoteActorResolver, remoteStatusFetcher)
+	quoteRequestService := federation.NewQuoteRequestService(pool, cfg.FederationDomain(), remoteActorResolver, federationHandler.ActorFetcher(), deliveryEnqueuer)
 	moveWorker := federation.NewMoveFollowerWorker(pool, cfg.FederationDomain(), deliveryService.DeliverActivity, deliveryEnqueuer)
 	if mailDeliverer != nil {
 		flagService.SetMailDeliverer(mailDeliverer)
@@ -586,6 +587,7 @@ func runServer(cmd *cobra.Command, _ []string) error {
 	federationHandler.RegisterInboxHandler(activitypub.TypeMove, moveService.HandleMove)
 	federationHandler.RegisterInboxHandler(activitypub.TypeAdd, featuredService.HandleChange)
 	federationHandler.RegisterInboxHandler(activitypub.TypeRemove, featuredService.HandleChange)
+	federationHandler.RegisterInboxHandler(activitypub.TypeQuoteRequest, quoteRequestService.HandleQuoteRequest)
 	federationHandler.RegisterRoutes(mux)
 
 	compatHandler := compatapi.NewHandler(queries, cfg, federationHandler)

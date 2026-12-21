@@ -30,13 +30,24 @@ func (e *DocumentStatusError) Error() string {
 // bodies over MaxDocumentBytes. Pass a safehttp client for URIs that remote
 // servers supplied.
 func FetchDocument(ctx context.Context, client *http.Client, uri string, v any) error {
+	return fetchDocument(ctx, client.Do, uri, v)
+}
+
+// FetchDocument GETs an ActivityPub document with the client's signing key.
+func (c *SignedClient) FetchDocument(ctx context.Context, uri string, v any) error {
+	return fetchDocument(ctx, func(req *http.Request) (*http.Response, error) {
+		return c.Do(req, nil)
+	}, uri, v)
+}
+
+func fetchDocument(ctx context.Context, do func(*http.Request) (*http.Response, error), uri string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", ActivityPubContentType+", "+ActivityPubLDContentType)
 
-	resp, err := client.Do(req)
+	resp, err := do(req)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}

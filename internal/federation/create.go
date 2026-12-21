@@ -45,7 +45,8 @@ type StatusFetcher interface {
 }
 
 type createOptions struct {
-	skipMentions bool
+	skipMentions  bool
+	verifiedQuote bool
 }
 
 // PushNotificationPublisher fans out Web Push deliveries for freshly created
@@ -155,7 +156,7 @@ func (s *CreateService) handleCreate(ctx context.Context, activity *activitypub.
 	}
 
 	attachments := extractAttachments(note.Attachments)
-	if content == "" && len(attachments) == 0 {
+	if content == "" && len(attachments) == 0 && !opts.verifiedQuote {
 		return &apihandler.InboxError{Status: httpStatusBadRequest, Message: "Missing note content"}
 	}
 

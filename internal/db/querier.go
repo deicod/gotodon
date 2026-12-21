@@ -11,6 +11,7 @@ import (
 )
 
 type Querier interface {
+	AcceptInboundQuote(ctx context.Context, arg AcceptInboundQuoteParams) (Quote, error)
 	// Converts a notification request to a permission (only if owned by account)
 	AcceptNotificationRequest(ctx context.Context, arg AcceptNotificationRequestParams) error
 	// Preserve the request's settings and carry its list memberships over before
@@ -263,6 +264,7 @@ type Querier interface {
 	CreateFollow(ctx context.Context, arg CreateFollowParams) (Follow, error)
 	CreateFollowRecommendationMute(ctx context.Context, arg CreateFollowRecommendationMuteParams) error
 	CreateFollowRequest(ctx context.Context, arg CreateFollowRequestParams) (FollowRequest, error)
+	CreateInboundQuoteRequest(ctx context.Context, arg CreateInboundQuoteRequestParams) (InboundQuoteRequest, error)
 	CreateList(ctx context.Context, arg CreateListParams) (List, error)
 	// Login Activities queries
 	CreateLoginActivity(ctx context.Context, arg CreateLoginActivityParams) (LoginActivity, error)
@@ -493,6 +495,8 @@ type Querier interface {
 	GetFollowsByAccountIDs(ctx context.Context, arg GetFollowsByAccountIDsParams) ([]int64, error)
 	GetHashtagTimeline(ctx context.Context, arg GetHashtagTimelineParams) ([]Status, error)
 	GetHomeTimeline(ctx context.Context, arg GetHomeTimelineParams) ([]Status, error)
+	GetInboundQuoteRequest(ctx context.Context, activityUri string) (InboundQuoteRequest, error)
+	GetInboundQuoteRequestForUpdate(ctx context.Context, id int64) (InboundQuoteRequest, error)
 	GetKnownDomains(ctx context.Context) ([]pgtype.Text, error)
 	GetLastSuccessfulLogin(ctx context.Context, userID int64) (LoginActivity, error)
 	GetLatestAccountMigration(ctx context.Context, accountID int64) (AccountMigration, error)
@@ -618,6 +622,7 @@ type Querier interface {
 	HardDeleteRule(ctx context.Context, id int64) error
 	HasAccountDeletionRequest(ctx context.Context, accountID int64) (bool, error)
 	HasNotificationPermission(ctx context.Context, arg HasNotificationPermissionParams) (bool, error)
+	InboundQuoteBlocked(ctx context.Context, arg InboundQuoteBlockedParams) (pgtype.Bool, error)
 	IncrementNotificationRequestCount(ctx context.Context, arg IncrementNotificationRequestCountParams) (NotificationRequest, error)
 	IncrementStatusFavourites(ctx context.Context, statusID int64) error
 	IncrementStatusReblogs(ctx context.Context, statusID int64) error
@@ -734,10 +739,12 @@ type Querier interface {
 	// Lock in account ID order so concurrent moves cannot create an A-to-B-to-A
 	// cycle. NO KEY UPDATE keeps the accounts usable as foreign keys.
 	LockMoveAccounts(ctx context.Context, accountIds []int64) ([]Account, error)
+	LockStatusForQuoteDecision(ctx context.Context, id int64) (Status, error)
 	MarkAccountMoveFollowDelivered(ctx context.Context, arg MarkAccountMoveFollowDeliveredParams) error
 	MarkAnnualReportViewed(ctx context.Context, id int64) (GeneratedAnnualReport, error)
 	MarkConversationRead(ctx context.Context, arg MarkConversationReadParams) (int64, error)
 	MarkConversationUnread(ctx context.Context, arg MarkConversationUnreadParams) (int64, error)
+	MarkInboundQuoteResponseQueued(ctx context.Context, id int64) error
 	MarkNotificationsRead(ctx context.Context, accountID int64) error
 	PinStatus(ctx context.Context, arg PinStatusParams) (StatusPin, error)
 	// Persist the destination before sending so a cancellation can undo a
@@ -782,6 +789,7 @@ type Querier interface {
 	SearchStatuses(ctx context.Context, arg SearchStatusesParams) ([]SearchStatusesRow, error)
 	SetAccountMoveRequest(ctx context.Context, arg SetAccountMoveRequestParams) error
 	SetAccountMovedTo(ctx context.Context, arg SetAccountMovedToParams) error
+	SetInboundQuoteRequestQuote(ctx context.Context, arg SetInboundQuoteRequestQuoteParams) (InboundQuoteRequest, error)
 	SumNotificationRequestNotifications(ctx context.Context, accountID int64) (int64, error)
 	// Suspends an account with the given origin. An account that is suspended
 	// already keeps the time of its suspension.

@@ -11,6 +11,54 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptInboundQuote = `-- name: AcceptInboundQuote :one
+INSERT INTO quotes (account_id, status_id, quoted_status_id, quoted_account_id, state, activity_uri)
+SELECT s.account_id, s.id, $1, $2, 1, $3
+FROM statuses s
+WHERE s.id = $4 AND s.account_id = $5
+  AND s.local IS NOT TRUE AND s.reblog_of_id IS NULL AND s.deleted_at IS NULL
+ON CONFLICT (status_id) DO UPDATE
+SET state = EXCLUDED.state, activity_uri = COALESCE(quotes.activity_uri, EXCLUDED.activity_uri),
+    legacy = false, updated_at = now()
+WHERE quotes.state = 0 AND quotes.account_id = EXCLUDED.account_id
+  AND quotes.quoted_status_id = EXCLUDED.quoted_status_id AND quotes.quoted_account_id = EXCLUDED.quoted_account_id
+  AND quotes.approval_uri IS NULL
+RETURNING quotes.id, quotes.account_id, quotes.status_id, quotes.quoted_status_id, quotes.quoted_account_id, quotes.state, quotes.approval_uri, quotes.activity_uri, quotes.created_at, quotes.updated_at, quotes.legacy
+`
+
+type AcceptInboundQuoteParams struct {
+	TargetID     pgtype.Int8 `db:"target_id" json:"target_id"`
+	AuthorID     pgtype.Int8 `db:"author_id" json:"author_id"`
+	RequestUri   pgtype.Text `db:"request_uri" json:"request_uri"`
+	InstrumentID int64       `db:"instrument_id" json:"instrument_id"`
+	RequesterID  int64       `db:"requester_id" json:"requester_id"`
+}
+
+func (q *Queries) AcceptInboundQuote(ctx context.Context, arg AcceptInboundQuoteParams) (Quote, error) {
+	row := q.db.QueryRow(ctx, acceptInboundQuote,
+		arg.TargetID,
+		arg.AuthorID,
+		arg.RequestUri,
+		arg.InstrumentID,
+		arg.RequesterID,
+	)
+	var i Quote
+	err := row.Scan(
+		&i.ID,
+		&i.AccountID,
+		&i.StatusID,
+		&i.QuotedStatusID,
+		&i.QuotedAccountID,
+		&i.State,
+		&i.ApprovalUri,
+		&i.ActivityUri,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Legacy,
+	)
+	return i, err
+}
+
 const countQuotesByQuotedStatus = `-- name: CountQuotesByQuotedStatus :one
 SELECT COUNT(*) FROM quotes WHERE quoted_status_id = $1 AND state = 0
 `
@@ -20,6 +68,40 @@ func (q *Queries) CountQuotesByQuotedStatus(ctx context.Context, quotedStatusID 
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createInboundQuoteRequest = `-- name: CreateInboundQuoteRequest :one
+INSERT INTO inbound_quote_requests (activity_uri, requester_id, target_status_id, instrument_uri)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (activity_uri) DO NOTHING
+RETURNING id, activity_uri, requester_id, target_status_id, instrument_uri, quote_id, response_queued
+`
+
+type CreateInboundQuoteRequestParams struct {
+	ActivityUri    string `db:"activity_uri" json:"activity_uri"`
+	RequesterID    int64  `db:"requester_id" json:"requester_id"`
+	TargetStatusID int64  `db:"target_status_id" json:"target_status_id"`
+	InstrumentUri  string `db:"instrument_uri" json:"instrument_uri"`
+}
+
+func (q *Queries) CreateInboundQuoteRequest(ctx context.Context, arg CreateInboundQuoteRequestParams) (InboundQuoteRequest, error) {
+	row := q.db.QueryRow(ctx, createInboundQuoteRequest,
+		arg.ActivityUri,
+		arg.RequesterID,
+		arg.TargetStatusID,
+		arg.InstrumentUri,
+	)
+	var i InboundQuoteRequest
+	err := row.Scan(
+		&i.ID,
+		&i.ActivityUri,
+		&i.RequesterID,
+		&i.TargetStatusID,
+		&i.InstrumentUri,
+		&i.QuoteID,
+		&i.ResponseQueued,
+	)
+	return i, err
 }
 
 const createQuote = `-- name: CreateQuote :one
@@ -77,6 +159,44 @@ DELETE FROM quotes WHERE id = $1
 func (q *Queries) DeleteQuote(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteQuote, id)
 	return err
+}
+
+const getInboundQuoteRequest = `-- name: GetInboundQuoteRequest :one
+SELECT id, activity_uri, requester_id, target_status_id, instrument_uri, quote_id, response_queued FROM inbound_quote_requests WHERE activity_uri = $1
+`
+
+func (q *Queries) GetInboundQuoteRequest(ctx context.Context, activityUri string) (InboundQuoteRequest, error) {
+	row := q.db.QueryRow(ctx, getInboundQuoteRequest, activityUri)
+	var i InboundQuoteRequest
+	err := row.Scan(
+		&i.ID,
+		&i.ActivityUri,
+		&i.RequesterID,
+		&i.TargetStatusID,
+		&i.InstrumentUri,
+		&i.QuoteID,
+		&i.ResponseQueued,
+	)
+	return i, err
+}
+
+const getInboundQuoteRequestForUpdate = `-- name: GetInboundQuoteRequestForUpdate :one
+SELECT id, activity_uri, requester_id, target_status_id, instrument_uri, quote_id, response_queued FROM inbound_quote_requests WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetInboundQuoteRequestForUpdate(ctx context.Context, id int64) (InboundQuoteRequest, error) {
+	row := q.db.QueryRow(ctx, getInboundQuoteRequestForUpdate, id)
+	var i InboundQuoteRequest
+	err := row.Scan(
+		&i.ID,
+		&i.ActivityUri,
+		&i.RequesterID,
+		&i.TargetStatusID,
+		&i.InstrumentUri,
+		&i.QuoteID,
+		&i.ResponseQueued,
+	)
+	return i, err
 }
 
 const getQuote = `-- name: GetQuote :one
@@ -228,6 +348,105 @@ func (q *Queries) GetQuotesByStatusIDs(ctx context.Context, statusIds []int64) (
 		return nil, err
 	}
 	return items, nil
+}
+
+const inboundQuoteBlocked = `-- name: InboundQuoteBlocked :one
+SELECT EXISTS (
+    SELECT 1 FROM blocks b WHERE b.account_id = $1::bigint AND b.target_account_id = $2::bigint
+) OR EXISTS (
+    SELECT 1 FROM account_domain_blocks b WHERE b.account_id = $1::bigint AND lower(b.domain) = $3::text
+) OR EXISTS (
+    SELECT 1 FROM domain_blocks b WHERE b.severity = 2 AND lower(b.domain) = ANY($4::text[])
+) AS blocked
+`
+
+type InboundQuoteBlockedParams struct {
+	AuthorID    int64    `db:"author_id" json:"author_id"`
+	RequesterID int64    `db:"requester_id" json:"requester_id"`
+	Domain      string   `db:"domain" json:"domain"`
+	Domains     []string `db:"domains" json:"domains"`
+}
+
+func (q *Queries) InboundQuoteBlocked(ctx context.Context, arg InboundQuoteBlockedParams) (pgtype.Bool, error) {
+	row := q.db.QueryRow(ctx, inboundQuoteBlocked,
+		arg.AuthorID,
+		arg.RequesterID,
+		arg.Domain,
+		arg.Domains,
+	)
+	var blocked pgtype.Bool
+	err := row.Scan(&blocked)
+	return blocked, err
+}
+
+const lockStatusForQuoteDecision = `-- name: LockStatusForQuoteDecision :one
+SELECT id, uri, text, created_at, updated_at, in_reply_to_id, reblog_of_id, url, sensitive, visibility, spoiler_text, reply, language, conversation_id, local, account_id, application_id, in_reply_to_account_id, poll_id, deleted_at, edited_at, trendable, ordered_media_attachment_ids, fetched_replies_at, quote_approval_policy FROM statuses WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE
+`
+
+func (q *Queries) LockStatusForQuoteDecision(ctx context.Context, id int64) (Status, error) {
+	row := q.db.QueryRow(ctx, lockStatusForQuoteDecision, id)
+	var i Status
+	err := row.Scan(
+		&i.ID,
+		&i.Uri,
+		&i.Text,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.InReplyToID,
+		&i.ReblogOfID,
+		&i.Url,
+		&i.Sensitive,
+		&i.Visibility,
+		&i.SpoilerText,
+		&i.Reply,
+		&i.Language,
+		&i.ConversationID,
+		&i.Local,
+		&i.AccountID,
+		&i.ApplicationID,
+		&i.InReplyToAccountID,
+		&i.PollID,
+		&i.DeletedAt,
+		&i.EditedAt,
+		&i.Trendable,
+		&i.OrderedMediaAttachmentIds,
+		&i.FetchedRepliesAt,
+		&i.QuoteApprovalPolicy,
+	)
+	return i, err
+}
+
+const markInboundQuoteResponseQueued = `-- name: MarkInboundQuoteResponseQueued :exec
+UPDATE inbound_quote_requests SET response_queued = true WHERE id = $1
+`
+
+func (q *Queries) MarkInboundQuoteResponseQueued(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, markInboundQuoteResponseQueued, id)
+	return err
+}
+
+const setInboundQuoteRequestQuote = `-- name: SetInboundQuoteRequestQuote :one
+UPDATE inbound_quote_requests SET quote_id = $2 WHERE id = $1 RETURNING id, activity_uri, requester_id, target_status_id, instrument_uri, quote_id, response_queued
+`
+
+type SetInboundQuoteRequestQuoteParams struct {
+	ID      int64       `db:"id" json:"id"`
+	QuoteID pgtype.Int8 `db:"quote_id" json:"quote_id"`
+}
+
+func (q *Queries) SetInboundQuoteRequestQuote(ctx context.Context, arg SetInboundQuoteRequestQuoteParams) (InboundQuoteRequest, error) {
+	row := q.db.QueryRow(ctx, setInboundQuoteRequestQuote, arg.ID, arg.QuoteID)
+	var i InboundQuoteRequest
+	err := row.Scan(
+		&i.ID,
+		&i.ActivityUri,
+		&i.RequesterID,
+		&i.TargetStatusID,
+		&i.InstrumentUri,
+		&i.QuoteID,
+		&i.ResponseQueued,
+	)
+	return i, err
 }
 
 const updateQuoteState = `-- name: UpdateQuoteState :one
