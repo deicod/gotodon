@@ -6,18 +6,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	apihandler "github.com/deicod/gotodon/internal/api/activitypub"
 	"github.com/deicod/gotodon/pkg/activitypub"
+	"github.com/deicod/gotodon/pkg/safehttp/safehttptest"
 )
 
 func TestFeaturedInboxMembership(t *testing.T) {
 	f := newFederationFixture(t, "featured")
 	const localDomain = "local.test"
-	const actor = "https://remote.example/users/alice"
-	const otherActor = "https://remote.example/users/bob"
+	const remoteDomain = "remote.example.com"
+	const actor = "https://" + remoteDomain + "/users/alice"
+	const otherActor = "https://" + remoteDomain + "/users/bob"
 	const target = actor + "/collections/featured"
 	const otherTarget = otherActor + "/collections/featured"
 	const post = actor + "/statuses/1"
@@ -25,6 +28,7 @@ func TestFeaturedInboxMembership(t *testing.T) {
 	const fetchedPost = actor + "/statuses/fetched"
 	const embeddedPost = actor + "/statuses/embedded"
 	const unknownPost = actor + "/statuses/unknown"
+	const gonePost = actor + "/statuses/gone"
 	const wrongAuthor = actor + "/statuses/wrong-author"
 	const wrongID = actor + "/statuses/wrong-id"
 	const privatePost = actor + "/statuses/private"
@@ -33,9 +37,9 @@ func TestFeaturedInboxMembership(t *testing.T) {
 	ownerKey, ownerPEM := newInboxKey(t, actor)
 	otherKey, otherPEM := newInboxKey(t, otherActor)
 	ownerID := f.insert(`INSERT INTO accounts (username, domain, uri, public_key, featured_collection_url)
-		VALUES ('alice', 'remote.example', $1, $2, $3) RETURNING id`, actor, ownerPEM, target)
+		VALUES ('alice', $1, $2, $3, $4) RETURNING id`, remoteDomain, actor, ownerPEM, target)
 	otherID := f.insert(`INSERT INTO accounts (username, domain, uri, public_key)
-		VALUES ('bob', 'remote.example', $1, $2) RETURNING id`, otherActor, otherPEM)
+		VALUES ('bob', $1, $2, $3) RETURNING id`, remoteDomain, otherActor, otherPEM)
 	f.exec(`INSERT INTO statuses (uri, account_id, local) VALUES ($1, $2, false), ($3, $4, false)`, post, ownerID, otherPost, otherID)
 	f.exec(`INSERT INTO tombstones (uri, account_id) VALUES ($1, $2)`, deletedPost, ownerID)
 
@@ -43,7 +47,6 @@ func TestFeaturedInboxMembership(t *testing.T) {
 		return map[string]any{"id": uri, "type": "Note", "attributedTo": author, "to": []string{audience}, "content": "A pinned post"}
 	}
 	objects := &mapObjectFetcher{objects: map[string]any{
-		fetchedPost: note(fetchedPost, actor, activitypub.PublicAudience),
 		wrongAuthor: note(wrongAuthor, otherActor, activitypub.PublicAudience),
 		wrongID:     note(otherActor+"/statuses/injected", actor, activitypub.PublicAudience),
 		privatePost: note(privatePost, actor, actor+"/followers"),
@@ -147,7 +150,7 @@ func TestFeaturedInboxMembership(t *testing.T) {
 	deliver(personalInbox, ownerKey, 8, identified, accepted)
 	assertPins(ownerID, post)
 
-	for _, object := range []any{nil, "not-a-url", unknownPost, wrongAuthor, wrongID, privatePost, deletedPost,
+	for _, object := range []any{nil, "not-a-url", wrongAuthor, wrongID, privatePost, deletedPost,
 		map[string]any{"id": post, "type": "Hashtag"}, otherPost} {
 		change := add
 		change.ActivityObject = object
@@ -167,14 +170,48 @@ func TestFeaturedInboxMembership(t *testing.T) {
 	if objects.calls[fetchedPost] != 0 {
 		t.Fatal("an unrelated collection triggered a status fetch")
 	}
+
+	var fetchAttempts atomic.Int32
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch "https://" + r.Host + r.URL.Path {
+		case unknownPost:
+			w.WriteHeader(http.StatusNotFound)
+		case gonePost:
+			w.WriteHeader(http.StatusGone)
+		case fetchedPost:
+			if fetchAttempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", activitypub.ActivityPubContentType)
+			if err := json.NewEncoder(w).Encode(note(fetchedPost, actor, activitypub.PublicAudience)); err != nil {
+				t.Errorf("write post: %v", err)
+			}
+		default:
+			t.Errorf("unexpected fetch of %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(origin.Close)
+	fetcher.objectFetcher = &httpObjectFetcher{client: safehttptest.Client(t, map[string]*httptest.Server{remoteDomain: origin})}
+
 	change.Target = target
+	for _, missing := range []string{unknownPost, gonePost} {
+		change.ActivityObject = missing
+		deliver(inbox, ownerKey, 11, change, accepted)
+		assertPins(ownerID, post)
+	}
+	change.ActivityObject = fetchedPost
+	deliver(inbox, ownerKey, 11, change, http.StatusInternalServerError)
+	assertPins(ownerID, post)
+	// Retrying the same signed delivery must fetch the post again.
 	deliver(inbox, ownerKey, 11, change, accepted)
 	assertPins(ownerID, fetchedPost, post)
+	if got := fetchAttempts.Load(); got != 2 {
+		t.Fatalf("fetch attempts = %d, want 2", got)
+	}
 	change.ActivityObject = note(embeddedPost, actor, activitypub.PublicAudience)
 	deliver(inbox, ownerKey, 12, change, accepted)
 	assertPins(ownerID, embeddedPost, fetchedPost, post)
-	if objects.calls[embeddedPost] != 0 {
-		t.Fatal("the signed embedded note required a status fetch")
-	}
 	f.assertCount(`SELECT count(*) FROM statuses WHERE account_id = $1`, 3, ownerID)
 }

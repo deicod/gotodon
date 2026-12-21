@@ -3,6 +3,7 @@ package federation
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -112,7 +113,11 @@ func (r *RemoteStatusFetcher) fetchFeaturedStatus(ctx context.Context, actorURI,
 		var err error
 		payload, err = r.objectFetcher.FetchObject(ctx, uri)
 		if err != nil {
-			return db.Status{}, ctx.Err()
+			var statusErr *activitypub.DocumentStatusError
+			if errors.As(err, &statusErr) && (statusErr.StatusCode == http.StatusNotFound || statusErr.StatusCode == http.StatusGone) {
+				return db.Status{}, nil
+			}
+			return db.Status{}, err
 		}
 	}
 	noteValue, actor, to, cc := r.extractActivityFields(payload)
